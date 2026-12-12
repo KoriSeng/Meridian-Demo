@@ -1,0 +1,357 @@
+import type { ActivityDescriptor, WorkflowDefinitionDocument } from "../meridian/contracts";
+import { createOfflineClient } from "./offlineEngine";
+import type {
+  AuthSession,
+  ClientMode,
+  CreateRunRequest,
+  FormVersionPayload,
+  HealthStatus,
+  MeridianClient,
+  ProblemDetails,
+  RunDetail,
+  RunSummary,
+  SubmissionRecord,
+  SubmissionResult,
+  WorkflowVersionPayload,
+  AuditEvent,
+} from "./types";
+import { MeridianApiError } from "./types";
+
+const configuredBaseUrl = import.meta.env.VITE_MERIDIAN_API_URL?.trim();
+const apiBaseUrl =
+  configuredBaseUrl !== undefined && configuredBaseUrl.length > 0
+    ? configuredBaseUrl.replace(/\/$/, "")
+    : "";
+
+function isProblemDetails(value: unknown): value is ProblemDetails {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    ("title" in value || "detail" in value || "status" in value)
+  );
+}
+
+interface RequestOptions {
+  method?: "GET" | "POST";
+  token?: string;
+  body?: unknown;
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  if (options.token !== undefined) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl}${path}`, {
+      method: options.method ?? "GET",
+      headers,
+      body:
+        options.body === undefined
+          ? undefined
+          : JSON.stringify(options.body),
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Network request failed.";
+    throw new MeridianApiError(
+      0,
+      `Unable to reach Meridian at ${apiBaseUrl || "the Vite proxy"}: ${message}`,
+      null,
+    );
+  }
+
+  const text = await response.text();
+  let parsed: unknown = null;
+  if (text.length > 0) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+  }
+
+  if (!response.ok) {
+    const problem = isProblemDetails(parsed) ? parsed : null;
+    const message =
+      problem?.detail ??
+      problem?.title ??
+      `Meridian request failed with HTTP ${response.status}.`;
+    throw new MeridianApiError(response.status, message, problem);
+  }
+
+  return parsed as T;
+}
+
+interface DevTokenResponse {
+  access_token: string;
+  tenantId: string;
+  subject: string;
+  roles: string[];
+  displayName: string;
+}
+
+interface KnownRun {
+  tenantId: string;
+  summary: RunSummary;
+}
+
+/**
+ * Live HTTP implementation targeting Meridian.Host.AllInOne. In development
+ * requests are relative and flow through the Vite proxy; setting
+ * VITE_MERIDIAN_API_URL switches to an absolute base URL.
+ */
+export class LiveMeridianClient implements MeridianClient {
+  readonly mode = "live" as const;
+  private readonly knownRuns = new Map<string, KnownRun>();
+
+  async health(): Promise<HealthStatus> {
+    return request<HealthStatus>("/health");
+  }
+
+  async requestToken(persona: string): Promise<AuthSession> {
+    const token = await request<DevTokenResponse>("/dev/token", {
+      method: "POST",
+      body: { persona },
+    });
+
+    return {
+      accessToken: token.access_token,
+      tenantId: token.tenantId,
+      subject: token.subject,
+      roles: token.roles,
+      displayName: token.displayName,
+      persona,
+    };
+  }
+
+  async getActivities(actor: AuthSession): Promise<ActivityDescriptor[]> {
+    return request<ActivityDescriptor[]>("/api/v1/activities", {
+      token: actor.accessToken,
+    });
+  }
+
+  async getWorkflow(
+    actor: AuthSession,
+    key: string,
+    version: number,
+  ): Promise<WorkflowVersionPayload> {
+    return request<WorkflowVersionPayload>(
+      `/api/v1/workflows/${encodeURIComponent(key)}/versions/${version}`,
+      { token: actor.accessToken },
+    );
+  }
+
+  async saveWorkflow(
+    actor: AuthSession,
+    document: WorkflowDefinitionDocument,
+  ): Promise<WorkflowVersionPayload> {
+    let candidate: WorkflowDefinitionDocument =
+      structuredClone(document);
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        return await request<WorkflowVersionPayload>(
+          "/api/v1/workflows",
+          {
+            method: "POST",
+            token: actor.accessToken,
+            body: candidate,
+          },
+        );
+      } catch (error) {
+        if (
+          error instanceof MeridianApiError &&
+          error.status === 409
+        ) {
+          candidate = {
+            ...candidate,
+            version: candidate.version + 1,
+          };
+          continue;
+        }
+        throw error;
+      }
+    }
+
+    throw new MeridianApiError(
+      409,
+      `Unable to allocate a draft version for '${document.definitionKey}'.`,
+      null,
+    );
+  }
+
+  async publishWorkflow(
+    actor: AuthSession,
+    key: string,
+    version: number,
+  ): Promise<WorkflowVersionPayload> {
+    return request<WorkflowVersionPayload>(
+      `/api/v1/workflows/${encodeURIComponent(
+        key,
+      )}/versions/${version}/publish`,
+      { method: "POST", token: actor.accessToken },
+    );
+  }
+
+  async getForm(
+    actor: AuthSession,
+    key: string,
+    version: number,
+  ): Promise<FormVersionPayload> {
+    return request<FormVersionPayload>(
+      `/api/v1/forms/${encodeURIComponent(key)}/versions/${version}`,
+      { token: actor.accessToken },
+    );
+  }
+
+  async createRun(
+    actor: AuthSession,
+    runRequest: CreateRunRequest,
+  ): Promise<RunSummary> {
+    const summary = await request<RunSummary>("/api/v1/runs", {
+      method: "POST",
+      token: actor.accessToken,
+      body: {
+        definitionKey: runRequest.definitionKey,
+        version: runRequest.version ?? null,
+        input: runRequest.input ?? {},
+      },
+    });
+
+    this.rememberRun(actor.tenantId, summary);
+    return summary;
+  }
+
+  async listRuns(actor: AuthSession): Promise<RunSummary[]> {
+    return Array.from(this.knownRuns.values())
+      .filter((known) => known.tenantId === actor.tenantId)
+      .map((known) => known.summary)
+      .sort((left, right) => right.runId.localeCompare(left.runId));
+  }
+
+  async getRun(actor: AuthSession, runId: string): Promise<RunDetail> {
+    const run = await request<RunDetail>(
+      `/api/v1/runs/${encodeURIComponent(runId)}`,
+      { token: actor.accessToken },
+    );
+
+    this.rememberRun(actor.tenantId, {
+      runId: run.runId,
+      status: run.status,
+      currentNodeId: run.currentNodeId,
+      definitionKey: run.definitionKey,
+      definitionVersion: run.definitionVersion,
+      traceParent: run.traceParent,
+    });
+    return run;
+  }
+
+  async submitTask(
+    actor: AuthSession,
+    runId: string,
+    nodeId: string,
+    payload: unknown,
+  ): Promise<SubmissionResult> {
+    const result = await request<SubmissionResult>(
+      `/api/v1/runs/${encodeURIComponent(
+        runId,
+      )}/tasks/${encodeURIComponent(nodeId)}/submit`,
+      {
+        method: "POST",
+        token: actor.accessToken,
+        body: payload,
+      },
+    );
+
+    this.rememberRun(actor.tenantId, {
+      runId: result.runId,
+      status: result.status,
+      currentNodeId: result.currentNodeId,
+      definitionKey: "vendor-onboarding",
+      definitionVersion: 1,
+      traceParent: null,
+    });
+    return result;
+  }
+
+  async getSubmission(
+    actor: AuthSession,
+    submissionId: string,
+  ): Promise<SubmissionRecord> {
+    return request<SubmissionRecord>(
+      `/api/v1/submissions/${encodeURIComponent(submissionId)}`,
+      { token: actor.accessToken },
+    );
+  }
+
+  async getAudit(
+    actor: AuthSession,
+    runId: string,
+  ): Promise<AuditEvent[]> {
+    return request<AuditEvent[]>(
+      `/api/v1/runs/${encodeURIComponent(runId)}/audit`,
+      { token: actor.accessToken },
+    );
+  }
+
+  private rememberRun(tenantId: string, summary: RunSummary): void {
+    const existing = this.knownRuns.get(summary.runId);
+    const merged =
+      existing === undefined
+        ? summary
+        : {
+            ...existing.summary,
+            ...summary,
+            definitionKey:
+              summary.definitionKey.length > 0
+                ? summary.definitionKey
+                : existing.summary.definitionKey,
+            definitionVersion:
+              summary.definitionVersion > 0
+                ? summary.definitionVersion
+                : existing.summary.definitionVersion,
+            traceParent:
+              summary.traceParent ?? existing.summary.traceParent,
+          };
+
+    this.knownRuns.set(summary.runId, {
+      tenantId,
+      summary: merged,
+    });
+  }
+}
+
+export function createMeridianClient(mode: ClientMode): MeridianClient {
+  return mode === "offline" ? createOfflineClient() : new LiveMeridianClient();
+}
+
+export { OfflineMeridianClient, OfflineStore, offlineStore } from "./offlineEngine";
+export { MeridianApiError } from "./types";
+export type {
+  ActivityDescriptorPayload,
+  AuditEvent,
+  AuthSession,
+  ClientMode,
+  CreateRunRequest,
+  FormVersionPayload,
+  HealthStatus,
+  MeridianClient,
+  ProblemDetails,
+  RunDetail,
+  RunSummary,
+  StepDetail,
+  SubmissionRecord,
+  SubmissionResult,
+  WorkflowVersionPayload,
+} from "./types";
