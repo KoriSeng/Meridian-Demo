@@ -1,5 +1,5 @@
 import type { ActivityDescriptor, WorkflowDefinitionDocument } from "../meridian/contracts";
-import { createOfflineClient } from "./offlineEngine";
+import { createOfflineClient, OFFLINE_FORMS } from "./offlineEngine";
 import type {
   AuthSession,
   ClientMode,
@@ -114,6 +114,10 @@ interface KnownRun {
 export class LiveMeridianClient implements MeridianClient {
   readonly mode = "live" as const;
   private readonly knownRuns = new Map<string, KnownRun>();
+  private readonly knownWorkflows = new Map<
+    string,
+    WorkflowVersionPayload
+  >();
 
   async health(): Promise<HealthStatus> {
     return request<HealthStatus>("/health");
@@ -141,15 +145,67 @@ export class LiveMeridianClient implements MeridianClient {
     });
   }
 
+  async listForms(actor: AuthSession): Promise<FormVersionPayload[]> {
+    const forms: FormVersionPayload[] = [];
+    for (const seed of OFFLINE_FORMS) {
+      try {
+        forms.push(await this.getForm(actor, seed.formKey, seed.version));
+      } catch {
+        forms.push({
+          formKey: seed.formKey,
+          version: seed.version,
+          jsonSchema: structuredClone(seed.jsonSchema),
+          uiSchema: structuredClone(seed.uiSchema),
+          createdBy: "system:seeder",
+          createdAt: new Date(0).toISOString(),
+        });
+      }
+    }
+    return forms;
+  }
+
+  async listWorkflowVersions(
+    actor: AuthSession,
+    key: string,
+  ): Promise<WorkflowVersionPayload[]> {
+    try {
+      const versions = await request<WorkflowVersionPayload[]>(
+        `/api/v1/workflows/${encodeURIComponent(key)}/versions`,
+        { token: actor.accessToken },
+      );
+      for (const version of versions) {
+        this.rememberWorkflow(version);
+      }
+      return [...versions].sort(
+        (left, right) => left.version - right.version,
+      );
+    } catch {
+      let versions = Array.from(this.knownWorkflows.values())
+        .filter((workflow) => workflow.definitionKey === key)
+        .sort((left, right) => left.version - right.version);
+
+      if (versions.length === 0) {
+        try {
+          versions = [await this.getWorkflow(actor, key, 1)];
+        } catch {
+          return [];
+        }
+      }
+      return versions.map((workflow) => structuredClone(workflow));
+    }
+  }
+
   async getWorkflow(
     actor: AuthSession,
     key: string,
     version: number,
   ): Promise<WorkflowVersionPayload> {
-    return request<WorkflowVersionPayload>(
+    const workflow = await request<WorkflowVersionPayload>(
       `/api/v1/workflows/${encodeURIComponent(key)}/versions/${version}`,
       { token: actor.accessToken },
     );
+    this.rememberWorkflow(workflow);
+    return workflow;
   }
 
   async saveWorkflow(
@@ -161,7 +217,7 @@ export class LiveMeridianClient implements MeridianClient {
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
-        return await request<WorkflowVersionPayload>(
+        const saved = await request<WorkflowVersionPayload>(
           "/api/v1/workflows",
           {
             method: "POST",
@@ -169,6 +225,8 @@ export class LiveMeridianClient implements MeridianClient {
             body: candidate,
           },
         );
+        this.rememberWorkflow(saved);
+        return saved;
       } catch (error) {
         if (
           error instanceof MeridianApiError &&
@@ -196,12 +254,14 @@ export class LiveMeridianClient implements MeridianClient {
     key: string,
     version: number,
   ): Promise<WorkflowVersionPayload> {
-    return request<WorkflowVersionPayload>(
+    const published = await request<WorkflowVersionPayload>(
       `/api/v1/workflows/${encodeURIComponent(
         key,
       )}/versions/${version}/publish`,
       { method: "POST", token: actor.accessToken },
     );
+    this.rememberWorkflow(published);
+    return published;
   }
 
   async getForm(
@@ -278,9 +338,12 @@ export class LiveMeridianClient implements MeridianClient {
       runId: result.runId,
       status: result.status,
       currentNodeId: result.currentNodeId,
-      definitionKey: "vendor-onboarding",
-      definitionVersion: 1,
-      traceParent: null,
+      definitionKey:
+        this.knownRuns.get(result.runId)?.summary.definitionKey ?? "",
+      definitionVersion:
+        this.knownRuns.get(result.runId)?.summary.definitionVersion ?? 0,
+      traceParent:
+        this.knownRuns.get(result.runId)?.summary.traceParent ?? null,
     });
     return result;
   }
@@ -302,6 +365,13 @@ export class LiveMeridianClient implements MeridianClient {
     return request<AuditEvent[]>(
       `/api/v1/runs/${encodeURIComponent(runId)}/audit`,
       { token: actor.accessToken },
+    );
+  }
+
+  private rememberWorkflow(workflow: WorkflowVersionPayload): void {
+    this.knownWorkflows.set(
+      `${workflow.definitionKey}@${workflow.version}`,
+      structuredClone(workflow),
     );
   }
 

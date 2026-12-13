@@ -21,8 +21,8 @@ from Meridian's `packages/designer-reactflow`.
 
 | Area | What it demonstrates |
 | :--- | :--- |
-| **Visual DAG Designer** | Interactive `@xyflow/react` canvas with custom node cards, role/activity metadata, live run status, conditional edges, MiniMap, execution/canvas JSON tabs and an auto-generated activity schema catalog. Dragging nodes updates only `canvas`. |
-| **Runner & Dual-Schema Form** | Starts a pinned run and renders `vendor-profile` / `risk-signoff` from `jsonSchema` + `uiSchema`. Includes high-risk, low-risk and invalid presets plus a **Simulate Mass-Assignment Attack** toggle. |
+| **Visual DAG Designer** | UE5 Blueprint-style three-pane editor: searchable node palette (Human Forms + Activities), drag/drop and right-click spawning, ▷ exec-pin wiring, typed data pins, Blueprint Details inspector, client-side DAG compiler with diagnostics tray, Undo/Redo, Auto-Layout, Save Draft and **Publish & Run**. The engine-owned `execution` graph stays separate from the designer-owned `canvas`. |
+| **Runner & Dual-Schema Form** | Starts a run on any published workflow version (`v1`, `v2`, …) with the selected version pinned on every run. Renders `vendor-profile`, `risk-signoff` or `compliance-review` from `jsonSchema` + `uiSchema`. Includes high-risk, low-risk and invalid presets plus a **Simulate Mass-Assignment Attack** toggle. |
 | **RBAC Redaction & RLS Inspector** | Reads the same submission as all three personas to show `taxId` redacted, revealed, and hidden by tenant isolation. |
 | **Audit & Trace Timeline** | Chronological append-only events (`RunCreated`, `FormSubmitted`, `SanitizedFieldsStripped`, `ActivitySucceeded`, `EdgeEvaluated`, `StepSuspended`, `RunCompleted`, …) with W3C `traceparent` badges and collapsible payloads. |
 
@@ -42,8 +42,10 @@ in **Offline Demo** mode and seeds the same sample as Meridian's AllInOne host:
 
 - `vendor-onboarding` v1: `intake_form → sanctions_check → exec_approval`
   when `steps.sanctions_check.output.riskScore >= 70`
-- `vendor-profile` v1 and `risk-signoff` v1 dual-schema forms
-- `compliance.sanctions-screen` activity (`High Risk` → 85, otherwise 15)
+- `vendor-profile` v1, `risk-signoff` v1 and `compliance-review` v1
+  dual-schema forms
+- Four activities: `compliance.sanctions-screen`, `compliance.kyb-verify`,
+  `notify.webhook`, `erp.provision-vendor`
 - Personas `tenant-a:submitter`, `tenant-a:approver`, `tenant-b:admin`
 
 ## Live Backend Mode
@@ -77,21 +79,61 @@ exploring without infrastructure.
 
 ## Capability Walkthrough
 
-### 1. Visual DAG — `execution` vs `canvas`
+### 1. UE5 Blueprint-Style Visual DAG — `execution` vs `canvas`
 
-Open **Visual DAG Designer** and drag `intake_form`, `sanctions_check` or
-`exec_approval`. The **Canvas JSON** tab changes while **Execution JSON** stays
-byte-for-byte equivalent to the pinned engine graph. Node cards show node type,
-form/activity metadata, assignee roles, retry policy and the live step status
-for the selected run.
+The **Visual DAG Designer** is a three-pane Blueprint editor:
 
+- **Left — Blueprint Palette.** Search Human Forms (`vendor-profile`,
+  `risk-signoff`, `compliance-review`, or a custom template) and Activities
+  (`compliance.sanctions-screen`, `compliance.kyb-verify`, `notify.webhook`,
+  `erp.provision-vendor`). Drag an item onto the canvas, or click it to spawn a
+  uniquely-named snake_case node near the existing graph.
+- **Center — React Flow canvas.** Every node has a colored header (cyan-blue for
+  `human.form`, emerald for `activity`), a gold `ENTRY` pill on the entry node,
+  white `▷` **exec pins** for control-flow wiring, and typed data pins. Activity
+  input pins show whether they are bound in `inputMap`; activity output pins and
+  human form output fields are generated from the catalog/form JSON Schemas.
+  Nodes with compiler errors get a red ring and an error-count badge, and the
+  selected run's step status appears as an overlay badge.
+- **Right — Blueprint Details.** Click a node to edit its Node ID (safe rename
+  rewrites `entryNodeId`, wires, canvas positions and downstream
+  `steps.<oldId>.` references), set it as entry, duplicate/delete it, choose a
+  form or activity, edit assignee-role pills, bind `inputMap` expressions using
+  clickable upstream-output chips, and configure retry policy. Click a wire to
+  edit its `when` expression with upstream variable chips and quick snippets
+  (`>= 70`, `=== true`, `=== "approve"`, `&&`). Click empty canvas for graph
+  summary, the entry-node selector and the control hints.
+
+**Graph authoring** supports `onConnect` exec wiring (self-loops and duplicate
+unconditional wires are rejected with an info toast), `Delete`/`Backspace`
+removal (guarded while typing in inputs), and a searchable **right-click spawn
+menu** at the exact flow coordinates. The toolbar provides:
+
+- **Compile** with a live `Compiled OK` / `N Errors` badge. The collapsible
+  **Compiler Results** tray mirrors Meridian's C# `WorkflowDagValidator`:
+  entry/edge/self-loop checks, 3-color DFS cycle detection, BFS reachability,
+  form/activity configuration validation, unmapped-input warnings, and
+  unconditional-branch warnings. Click any diagnostic to select and center its
+  node or edge.
+- **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`, ignored while typing in inputs),
+  **Auto-Layout** (topological left-to-right layers), **Reset** (restores the
+  seeded v1 baseline), **Save Draft**, and **Publish & Run**.
+- **Publish & Run** compiles first. Invalid graphs focus the Compiler Results
+  tray and stay in the designer; valid graphs save a new version, publish it,
+  switch to **Runner & Forms**, and immediately start a run pinned to that new
+  version.
+
+Dragging nodes or running Auto-Layout updates only `canvas.nodes` —
+**Execution JSON** stays byte-for-byte equivalent to the pinned engine graph.
 The **Activity Catalog** tab shows the auto-generated input/output JSON Schemas
-for `compliance.sanctions-screen`.
+for all four activities.
 
 ### 2. Dual-Schema Form + Anti-Mass-Assignment
 
-Open **Runner & Forms** and click **Start Vendor Onboarding Run**. Choose a
-quick-fill preset:
+Open **Runner & Forms**, choose a **Published version** (`v1`, `v2`, …) and click
+**Start Run**. The run records that exact `definitionVersion`, proving version
+pinning even after the Blueprint is edited and republished. Choose a quick-fill
+preset:
 
 - **High-Risk Vendor** (`High Risk Ltd`, `RU`) → risk score `85` → edge
   `riskScore >= 70` matches → run suspends at `exec_approval`.
@@ -138,14 +180,18 @@ src/
     types.ts            # Shared HTTP contracts + MeridianClient interface
     meridianClient.ts   # LiveMeridianClient (fetch) + client factory
     offlineEngine.ts    # OfflineMeridianClient, seeds, sanitizer, validator,
-                        # redactor, expression evaluator, tenant-scoped store
+                        # redactor, safe expression evaluator, tenant-scoped store
   meridian/
     contracts.ts        # MIT-attributed Meridian document contracts
     adapter.ts          # toReactFlow / fromReactFlow
+    dagValidator.ts     # Client-side WorkflowDagValidator + topological layout
+    blueprint.ts        # Node id, rename/delete, upstream-output helpers
   components/
     TopStudioHeader.tsx
-    WorkflowDesigner.tsx
-    WorkflowNodeCard.tsx
+    WorkflowDesigner.tsx  # Three-pane Blueprint editor + compiler tray
+    BlueprintPalette.tsx  # Searchable drag/click node palette
+    WorkflowNodeCard.tsx  # UE5-style node, exec pins, typed data pins
+    NodeDetailsPanel.tsx  # Details / JSON / Activity Catalog inspector
     RunnerPanel.tsx
     DualSchemaForm.tsx
     RbacInspector.tsx

@@ -85,7 +85,15 @@ export function App() {
     useState<WorkflowDefinitionDocument | null>(null);
 
   const [run, setRun] = useState<RunDetail | null>(null);
+  const [runDefinition, setRunDefinition] =
+    useState<WorkflowDefinitionDocument | null>(null);
   const [runs, setRuns] = useState<RunSummary[]>([]);
+  const [workflowVersions, setWorkflowVersions] = useState<
+    WorkflowVersionPayload[]
+  >([]);
+  const [selectedRunVersion, setSelectedRunVersion] = useState<number | null>(
+    null,
+  );
   const [runError, setRunError] = useState<MeridianApiError | null>(
     null,
   );
@@ -121,6 +129,26 @@ export function App() {
           execution: workflow.execution,
           canvas: workflow.canvas,
         };
+
+  const formCatalog = useMemo(() => {
+    const unique = new Map<string, FormVersionPayload>();
+    for (const form of Object.values(forms)) {
+      unique.set(`${form.formKey}@${form.version}`, form);
+    }
+    return Array.from(unique.values());
+  }, [forms]);
+
+  const publishedVersions = useMemo(
+    () =>
+      workflowVersions
+        .filter((version) => version.status === "Published")
+        .sort((left, right) => left.version - right.version),
+    [workflowVersions],
+  );
+
+  const latestPublishedVersion = publishedVersions.length
+    ? publishedVersions[publishedVersions.length - 1].version
+    : null;
 
   const pushToast = useCallback(
     (kind: ToastKind, title: string, message: string) => {
@@ -181,24 +209,24 @@ export function App() {
       Promise.all([
         client.getActivities(actor),
         client.getWorkflow(actor, "vendor-onboarding", 1),
-        client.getForm(actor, "vendor-profile", 1),
-        client.getForm(actor, "risk-signoff", 1),
+        client.listForms(actor),
       ]);
 
     const applyCatalog = (
       catalog: [
         ActivityDescriptor[],
         WorkflowVersionPayload,
-        FormVersionPayload,
-        FormVersionPayload,
+        FormVersionPayload[],
       ],
     ) => {
       setActivities(catalog[0]);
       setWorkflow(catalog[1]);
-      setForms({
-        [catalog[2].formKey]: catalog[2],
-        [catalog[3].formKey]: catalog[3],
-      });
+      const nextForms: Record<string, FormVersionPayload> = {};
+      for (const form of catalog[2]) {
+        nextForms[`${form.formKey}@${form.version}`] = form;
+        nextForms[form.formKey] = form;
+      }
+      setForms(nextForms);
     };
 
     const load = async () => {
@@ -235,8 +263,50 @@ export function App() {
     };
   }, [client, session, pushToast]);
 
+  const refreshVersions = useCallback(async () => {
+    if (session === null) {
+      return;
+    }
+    try {
+      const versions = await client.listWorkflowVersions(
+        session,
+        "vendor-onboarding",
+      );
+      setWorkflowVersions(versions);
+      const published = versions
+        .filter((version) => version.status === "Published")
+        .sort((left, right) => left.version - right.version);
+      const latest = published[published.length - 1]?.version ?? null;
+      setSelectedRunVersion((current) =>
+        current !== null &&
+          published.some((version) => version.version === current)
+          ? current
+          : latest,
+      );
+    } catch (error) {
+      pushToast(
+        "error",
+        "Version list failed",
+        toApiError(error).message,
+      );
+    }
+  }, [client, pushToast, session]);
+
+  useEffect(() => {
+    if (session === null) {
+      setWorkflowVersions([]);
+      setSelectedRunVersion(null);
+      setRunDefinition(null);
+      return;
+    }
+    void refreshVersions();
+  }, [client, session, refreshVersions]);
+
   useEffect(() => {
     setWorkingDefinition(null);
+    setRunDefinition(null);
+    setWorkflowVersions([]);
+    setSelectedRunVersion(null);
   }, [mode]);
 
   const loadRun = useCallback(
@@ -251,6 +321,22 @@ export function App() {
         setRunError(null);
 
         try {
+          const pinned = await client.getWorkflow(
+            session,
+            nextRun.definitionKey,
+            nextRun.definitionVersion,
+          );
+          setRunDefinition({
+            definitionKey: pinned.definitionKey,
+            version: pinned.version,
+            execution: pinned.execution,
+            canvas: pinned.canvas,
+          });
+        } catch {
+          setRunDefinition(null);
+        }
+
+        try {
           const events = await client.getAudit(session, runId);
           setAudit(events);
           setAuditError(null);
@@ -261,6 +347,7 @@ export function App() {
       } catch (error) {
         const apiError = toApiError(error);
         setRun(null);
+        setRunDefinition(null);
         setAudit([]);
         setRunError(apiError);
         setAuditError(apiError.message);
@@ -307,7 +394,10 @@ export function App() {
     async (nextMode: ClientMode) => {
       setMode(nextMode);
       setRun(null);
+      setRunDefinition(null);
       setRuns([]);
+      setWorkflowVersions([]);
+      setSelectedRunVersion(null);
       setAudit([]);
       setRunError(null);
       setAuditError(null);
@@ -347,41 +437,60 @@ export function App() {
     [pushToast],
   );
 
-  const handleStartRun = useCallback(async () => {
-    if (session === null) {
-      return;
-    }
+  const handleStartRun = useCallback(
+    async (requestedVersion?: number) => {
+      if (session === null) {
+        return;
+      }
 
-    setBusy(true);
-    try {
-      const summary = await client.createRun(session, {
-        definitionKey: "vendor-onboarding",
-        version: 1,
-        input: {
-          source: "meridian-studio",
-          requestedBy: session.subject,
-        },
-      });
-      setLastRunId(summary.runId);
-      setLastSubmissionId(null);
-      setRunError(null);
-      await loadRun(summary.runId);
-      await refreshRuns();
-      pushToast(
-        "success",
-        "Vendor onboarding run started",
-        `Run ${shortId(summary.runId, 12)} is suspended at intake_form.`,
-      );
-    } catch (error) {
-      pushToast(
-        "error",
-        "Could not start run",
-        toApiError(error).message,
-      );
-    } finally {
-      setBusy(false);
-    }
-  }, [client, loadRun, pushToast, refreshRuns, session]);
+      const version =
+        requestedVersion ??
+        selectedRunVersion ??
+        latestPublishedVersion ??
+        undefined;
+
+      setBusy(true);
+      try {
+        const summary = await client.createRun(session, {
+          definitionKey: "vendor-onboarding",
+          version,
+          input: {
+            source: "meridian-studio",
+            requestedBy: session.subject,
+          },
+        });
+        setLastRunId(summary.runId);
+        setLastSubmissionId(null);
+        setRunError(null);
+        await loadRun(summary.runId);
+        await refreshRuns();
+        pushToast(
+          "success",
+          "Workflow run started",
+          `Run ${shortId(summary.runId, 12)} on vendor-onboarding@v${
+            summary.definitionVersion
+          } is ${summary.status} at ${summary.currentNodeId ?? "—"}.`,
+        );
+      } catch (error) {
+        pushToast(
+          "error",
+          "Could not start run",
+          toApiError(error).message,
+        );
+      } finally {
+        setBusy(false);
+      }
+    },
+    [
+      client,
+      latestPublishedVersion,
+      loadRun,
+      pushToast,
+      refreshRuns,
+      selectedRunVersion,
+      session,
+    ],
+  );
 
   const handleRefreshRun = useCallback(async () => {
     if (lastRunId !== null) {
@@ -433,35 +542,103 @@ export function App() {
     [client, lastRunId, loadRun, pushToast, refreshRuns, session],
   );
 
-  const handleSaveDraft = useCallback(async () => {
-    if (session === null || effectiveDefinition === null) {
-      return;
-    }
+  const handleSaveDraft = useCallback(
+    async (draft: WorkflowDefinitionDocument) => {
+      if (session === null) {
+        return;
+      }
 
-    try {
-      const saved = await client.saveWorkflow(
-        session,
-        effectiveDefinition,
-      );
-      setWorkingDefinition({
-        definitionKey: saved.definitionKey,
-        version: saved.version,
-        execution: saved.execution,
-        canvas: saved.canvas,
-      });
-      pushToast(
-        "success",
-        "Draft saved",
-        `${saved.definitionKey} v${saved.version} was stored with status Draft.`,
-      );
-    } catch (error) {
-      pushToast(
-        "error",
-        "Save failed",
-        toApiError(error).message,
-      );
-    }
-  }, [client, effectiveDefinition, pushToast, session]);
+      try {
+        const saved = await client.saveWorkflow(session, draft);
+        setWorkingDefinition({
+          definitionKey: saved.definitionKey,
+          version: saved.version,
+          execution: saved.execution,
+          canvas: saved.canvas,
+        });
+        pushToast(
+          "success",
+          "Draft saved",
+          `${saved.definitionKey} v${saved.version} was stored with status Draft.`,
+        );
+        await refreshVersions();
+      } catch (error) {
+        pushToast(
+          "error",
+          "Save failed",
+          toApiError(error).message,
+        );
+      }
+    },
+    [client, pushToast, refreshVersions, session],
+  );
+
+  const handlePublishAndRun = useCallback(
+    async (
+      draft: WorkflowDefinitionDocument,
+    ): Promise<WorkflowVersionPayload | null> => {
+      if (session === null) {
+        return null;
+      }
+
+      try {
+        const saved = await client.saveWorkflow(session, draft);
+        const published = await client.publishWorkflow(
+          session,
+          saved.definitionKey,
+          saved.version,
+        );
+        const nextDefinition: WorkflowDefinitionDocument = {
+          definitionKey: published.definitionKey,
+          version: published.version,
+          execution: published.execution,
+          canvas: published.canvas,
+        };
+        setWorkingDefinition(nextDefinition);
+        await refreshVersions();
+        setSelectedRunVersion(published.version);
+
+        const summary = await client.createRun(session, {
+          definitionKey: published.definitionKey,
+          version: published.version,
+          input: {
+            source: "meridian-blueprint-publish",
+            requestedBy: session.subject,
+          },
+        });
+        setLastRunId(summary.runId);
+        setLastSubmissionId(null);
+        setRunError(null);
+        await loadRun(summary.runId);
+        await refreshRuns();
+        setActiveTab("runner");
+        pushToast(
+          "success",
+          "Published & run started",
+          `${published.definitionKey} v${published.version} is published; run ${shortId(
+            summary.runId,
+            12,
+          )} is ${summary.status}.`,
+        );
+        return published;
+      } catch (error) {
+        pushToast(
+          "error",
+          "Publish & Run failed",
+          toApiError(error).message,
+        );
+        return null;
+      }
+    },
+    [
+      client,
+      loadRun,
+      pushToast,
+      refreshRuns,
+      refreshVersions,
+      session,
+    ],
+  );
 
   return (
     <div className="app-shell">
@@ -561,9 +738,11 @@ export function App() {
                   definition={effectiveDefinition}
                   baseline={baselineDefinition}
                   activities={activities}
+                  forms={formCatalog}
                   run={run}
                   onDefinitionChange={setWorkingDefinition}
                   onSaveDraft={handleSaveDraft}
+                  onPublishAndRun={handlePublishAndRun}
                   onNotify={notify}
                 />
               ) : (
@@ -587,10 +766,13 @@ export function App() {
             {activeTab === "runner" && (
               <RunnerPanel
                 session={session}
-                definition={effectiveDefinition}
+                definition={runDefinition ?? effectiveDefinition}
                 forms={forms}
                 run={run}
                 runs={runs}
+                publishedVersions={publishedVersions}
+                selectedRunVersion={selectedRunVersion}
+                onVersionChange={setSelectedRunVersion}
                 runError={runError}
                 busy={busy}
                 lastSubmissionId={lastSubmissionId}

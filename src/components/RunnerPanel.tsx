@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Bug,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   History,
   Play,
@@ -19,6 +20,7 @@ import type {
   RunDetail,
   RunSummary,
   SubmissionResult,
+  WorkflowVersionPayload,
 } from "../api/types";
 import { MeridianApiError } from "../api/types";
 import {
@@ -39,10 +41,13 @@ interface RunnerPanelProps {
   forms: Record<string, FormVersionPayload>;
   run: RunDetail | null;
   runs: RunSummary[];
+  publishedVersions: WorkflowVersionPayload[];
+  selectedRunVersion: number | null;
+  onVersionChange: (version: number) => void;
   runError: MeridianApiError | null;
   busy: boolean;
   lastSubmissionId: string | null;
-  onStartRun: () => Promise<void>;
+  onStartRun: (version?: number) => Promise<void>;
   onRefreshRun: () => Promise<void>;
   onLoadRun: (runId: string) => void;
   onSubmitTask: (
@@ -77,6 +82,9 @@ export function RunnerPanel({
   forms,
   run,
   runs,
+  publishedVersions,
+  selectedRunVersion,
+  onVersionChange,
   runError,
   busy,
   lastSubmissionId,
@@ -101,9 +109,15 @@ export function RunnerPanel({
       : undefined;
   const activeFormKey =
     currentNode?.type === "human.form" ? currentNode.formKey : undefined;
+  const activeFormVersion =
+    currentNode?.type === "human.form" ? currentNode.formVersion : undefined;
   const activeForm =
-    activeFormKey !== undefined ? forms[activeFormKey] : undefined;
-  const form = activeForm ?? forms["vendor-profile"];
+    activeFormKey !== undefined
+      ? (forms[`${activeFormKey}@${activeFormVersion ?? 1}`] ??
+        forms[activeFormKey])
+      : undefined;
+  const form =
+    activeForm ?? forms["vendor-profile@1"] ?? forms["vendor-profile"];
   const canSubmit =
     run !== null &&
     run.status === "Suspended" &&
@@ -182,11 +196,40 @@ export function RunnerPanel({
             <div>
               <h2>Runner & Dual-Schema Form</h2>
               <p>
-                Start a pinned <code>vendor-onboarding@v1</code> run, submit
-                human tasks and watch the DAG advance.
+                Start a pinned <code>vendor-onboarding</code> run on any
+                published version, submit human tasks and watch the DAG
+                advance.
               </p>
             </div>
             <div className="toolbar-actions">
+              <label className="version-picker">
+                <span>Published version</span>
+                <span className="select-wrap">
+                  <select
+                    value={selectedRunVersion ?? ""}
+                    onChange={(event) =>
+                      onVersionChange(Number(event.target.value))
+                    }
+                    disabled={publishedVersions.length === 0}
+                    aria-label="Published workflow version"
+                  >
+                    {publishedVersions.length === 0 && (
+                      <option value="">No published versions</option>
+                    )}
+                    {publishedVersions.map((version) => (
+                      <option key={version.version} value={version.version}>
+                        v{version.version}
+                        {version.version ===
+                        publishedVersions[publishedVersions.length - 1]
+                          ?.version
+                          ? " · latest"
+                          : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={13} />
+                </span>
+              </label>
               <button
                 type="button"
                 className="secondary-button"
@@ -199,11 +242,21 @@ export function RunnerPanel({
               <button
                 type="button"
                 className="primary-button"
-                onClick={() => void onStartRun()}
-                disabled={busy || session === null}
+                onClick={() =>
+                  void onStartRun(selectedRunVersion ?? undefined)
+                }
+                disabled={
+                  busy ||
+                  session === null ||
+                  publishedVersions.length === 0
+                }
               >
                 <Play size={14} />
-                Start Vendor Onboarding Run
+                Start Run
+                {selectedRunVersion !== null
+                  ? ` @v${selectedRunVersion}`
+                  : ""
+                }
               </button>
             </div>
           </div>

@@ -225,6 +225,11 @@ export interface MeridianClient {
   health(): Promise<HealthStatus>;
   requestToken(persona: string): Promise<AuthSession>;
   getActivities(actor: AuthSession): Promise<ActivityDescriptor[]>;
+  listForms(actor: AuthSession): Promise<FormVersionPayload[]>;
+  listWorkflowVersions(
+    actor: AuthSession,
+    key: string,
+  ): Promise<WorkflowVersionPayload[]>;
   getWorkflow(
     actor: AuthSession,
     key: string,

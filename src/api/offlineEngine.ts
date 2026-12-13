@@ -79,6 +79,34 @@ const RISK_SIGNOFF_UI_SCHEMA: UiSchema = {
   ],
 };
 
+const COMPLIANCE_REVIEW_SCHEMA: JsonSchema = {
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  type: "object",
+  properties: {
+    reviewerDecision: {
+      type: "string",
+      enum: ["clear", "escalate", "reject"],
+    },
+    evidenceUrl: { type: "string" },
+    internalAuditNote: {
+      type: "string",
+      "x-write-roles": ["risk.officer"],
+      "x-read-roles": ["risk.officer"],
+    },
+  },
+  required: ["reviewerDecision"],
+  additionalProperties: false,
+};
+
+const COMPLIANCE_REVIEW_UI_SCHEMA: UiSchema = {
+  type: "VerticalLayout",
+  elements: [
+    { type: "Control", scope: "#/properties/reviewerDecision" },
+    { type: "Control", scope: "#/properties/evidenceUrl" },
+    { type: "Control", scope: "#/properties/internalAuditNote" },
+  ],
+};
+
 export const VENDOR_ONBOARDING_DEFINITION: WorkflowDefinitionDocument = {
   definitionKey: "vendor-onboarding",
   version: 1,
@@ -152,6 +180,94 @@ export const SANCTIONS_ACTIVITY: ActivityDescriptor = {
   },
 };
 
+export const KYB_VERIFY_ACTIVITY: ActivityDescriptor = {
+  key: "compliance.kyb-verify",
+  displayName: "KYB Verification",
+  category: "Compliance",
+  inputSchema: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    properties: {
+      companyName: { type: "string" },
+      taxId: { type: "string" },
+    },
+    required: ["companyName", "taxId"],
+    additionalProperties: false,
+  },
+  outputSchema: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    properties: {
+      verified: { type: "boolean" },
+      tier: { type: "string" },
+      registryId: { type: "string" },
+    },
+    required: ["verified", "tier", "registryId"],
+    additionalProperties: false,
+  },
+};
+
+export const NOTIFY_WEBHOOK_ACTIVITY: ActivityDescriptor = {
+  key: "notify.webhook",
+  displayName: "Notify Webhook",
+  category: "Notifications",
+  inputSchema: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    properties: {
+      channel: { type: "string" },
+      recipient: { type: "string" },
+      message: { type: "string" },
+    },
+    required: ["channel", "recipient", "message"],
+    additionalProperties: false,
+  },
+  outputSchema: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    properties: {
+      delivered: { type: "boolean" },
+      messageId: { type: "string" },
+    },
+    required: ["delivered", "messageId"],
+    additionalProperties: false,
+  },
+};
+
+export const ERP_PROVISION_ACTIVITY: ActivityDescriptor = {
+  key: "erp.provision-vendor",
+  displayName: "ERP Provision Vendor",
+  category: "ERP",
+  inputSchema: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    properties: {
+      legalName: { type: "string" },
+      countryCode: { type: "string" },
+      approvedBy: { type: "string" },
+    },
+    required: ["legalName", "countryCode", "approvedBy"],
+    additionalProperties: false,
+  },
+  outputSchema: {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    type: "object",
+    properties: {
+      vendorCode: { type: "string" },
+      status: { type: "string" },
+    },
+    required: ["vendorCode", "status"],
+    additionalProperties: false,
+  },
+};
+
+export const OFFLINE_ACTIVITIES: readonly ActivityDescriptor[] = [
+  SANCTIONS_ACTIVITY,
+  KYB_VERIFY_ACTIVITY,
+  NOTIFY_WEBHOOK_ACTIVITY,
+  ERP_PROVISION_ACTIVITY,
+];
+
 export const OFFLINE_FORMS: readonly DualSchemaFormDefinition[] = [
   {
     formKey: "vendor-profile",
@@ -164,6 +280,12 @@ export const OFFLINE_FORMS: readonly DualSchemaFormDefinition[] = [
     version: 1,
     jsonSchema: RISK_SIGNOFF_SCHEMA,
     uiSchema: RISK_SIGNOFF_UI_SCHEMA,
+  },
+  {
+    formKey: "compliance-review",
+    version: 1,
+    jsonSchema: COMPLIANCE_REVIEW_SCHEMA,
+    uiSchema: COMPLIANCE_REVIEW_UI_SCHEMA,
   },
 ];
 
@@ -629,7 +751,7 @@ function tokenize(expression: string): Token[] {
     }
 
     if (/[A-Za-z_$]/.test(char)) {
-      const match = /^[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.[A-Za-z0-9_$]+)|(?:\[\d+\]))*/.exec(
+      const match = /^[A-Za-z_$][A-Za-z0-9_$-]*(?:(?:\.[A-Za-z0-9_$-]+)|(?:\[\d+\]))*/.exec(
         expression.slice(index),
       );
       if (match !== null) {
@@ -756,10 +878,14 @@ class ExpressionParser {
     right: unknown,
     predicate: (a: number, b: number) => boolean,
   ): boolean {
-    if (typeof left !== "number" || typeof right !== "number") {
-      throw new Error("Relational operators require numeric operands.");
+    const bothNumbers =
+      typeof left === "number" && typeof right === "number";
+    const bothStrings =
+      typeof left === "string" && typeof right === "string";
+    if (!bothNumbers && !bothStrings) {
+      return false;
     }
-    return predicate(left, right);
+    return predicate(left as number, right as number);
   }
 
   private parseUnary(): unknown {
@@ -962,7 +1088,27 @@ export class OfflineMeridianClient implements MeridianClient {
   }
 
   async getActivities(): Promise<ActivityDescriptor[]> {
-    return [clone(SANCTIONS_ACTIVITY)];
+    return OFFLINE_ACTIVITIES.map((activity) => clone(activity));
+  }
+
+  async listForms(actor: AuthSession): Promise<FormVersionPayload[]> {
+    return Array.from(this.store.bucket(actor.tenantId).forms.values())
+      .sort(
+        (left, right) =>
+          left.formKey.localeCompare(right.formKey) ||
+          left.version - right.version,
+      )
+      .map((form) => clone(form));
+  }
+
+  async listWorkflowVersions(
+    actor: AuthSession,
+    key: string,
+  ): Promise<WorkflowVersionPayload[]> {
+    return Array.from(this.store.bucket(actor.tenantId).workflows.values())
+      .filter((workflow) => workflow.definitionKey === key)
+      .sort((left, right) => left.version - right.version)
+      .map((workflow) => clone(workflow));
   }
 
   async getWorkflow(
@@ -1090,6 +1236,13 @@ export class OfflineMeridianClient implements MeridianClient {
     const now = new Date().toISOString();
     const runId = createUuid();
     const traceParent = createTraceParent();
+
+    if (entryNode === undefined) {
+      throw conflict(
+        `Entry node '${entryNodeId}' is not present in the published workflow.`,
+      );
+    }
+
     const isHumanEntry = entryNode.type === "human.form";
 
     const run: RunDetail = {
@@ -1131,6 +1284,12 @@ export class OfflineMeridianClient implements MeridianClient {
 
     if (isHumanEntry) {
       this.suspendHumanStep(bucket, stored, entryNodeId, actor, now, true);
+    } else if (entryNode.type === "activity") {
+      this.executeActivityNode(bucket, stored, entryNodeId, actor, now);
+    } else {
+      throw conflict(
+        `Entry node '${entryNodeId}' has unsupported type '${entryNode.type}'.`,
+      );
     }
 
     return toSummary(run);
@@ -1576,19 +1735,63 @@ export class OfflineMeridianClient implements MeridianClient {
 
     step.input = clone(activityInput);
 
-    const legalName =
-      typeof activityInput.legalName === "string"
-        ? activityInput.legalName
-        : "";
-    const riskScore = legalName
-      .toLowerCase()
-      .includes("high risk")
-      ? 85
-      : 15;
-    const output = {
-      riskScore,
-      providerRef: `sanctions-${createUuid().replace(/-/g, "")}`,
-    };
+    const activityKey = node.activityKey ?? "";
+    let output: Record<string, unknown>;
+
+    switch (activityKey) {
+      case "compliance.sanctions-screen": {
+        const legalName =
+          typeof activityInput.legalName === "string"
+            ? activityInput.legalName
+            : "";
+        const riskScore = legalName.toLowerCase().includes("high risk")
+          ? 85
+          : 15;
+        output = {
+          riskScore,
+          providerRef: `sanctions-${createUuid().replace(/-/g, "")}`,
+        };
+        break;
+      }
+      case "compliance.kyb-verify": {
+        const companyName =
+          typeof activityInput.companyName === "string"
+            ? activityInput.companyName
+            : "";
+        const taxId =
+          typeof activityInput.taxId === "string" ? activityInput.taxId : "";
+        output = {
+          verified: !companyName.toLowerCase().includes("shell"),
+          tier: taxId.startsWith("99") ? "enhanced" : "standard",
+          registryId: `KYB-${createUuid()
+            .replace(/-/g, "")
+            .slice(0, 12)
+            .toUpperCase()}`,
+        };
+        break;
+      }
+      case "notify.webhook": {
+        output = {
+          delivered: true,
+          messageId: `msg-${createUuid().replace(/-/g, "").slice(0, 16)}`,
+        };
+        break;
+      }
+      case "erp.provision-vendor": {
+        output = {
+          vendorCode: `VND-${createUuid()
+            .replace(/-/g, "")
+            .slice(0, 10)
+            .toUpperCase()}`,
+          status: "active",
+        };
+        break;
+      }
+      default:
+        throw conflict(
+          `Activity node '${nodeId}' references unknown activity '${activityKey}'.`,
+        );
+    }
 
     step.output = clone(output);
     step.status = "Succeeded";
