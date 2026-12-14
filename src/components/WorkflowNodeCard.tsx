@@ -5,7 +5,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { Activity, AlertTriangle, FileInput, Zap } from "lucide-react";
+import { Activity, AlertTriangle, FileInput, Sparkles, Zap } from "lucide-react";
 import type {
   ActivityDescriptor,
   DualSchemaFormDefinition,
@@ -32,6 +32,9 @@ function NodeIcon({ type }: { type: string }) {
   if (type === "human.form") {
     return <FileInput size={16} />;
   }
+  if (type === "transform") {
+    return <Sparkles size={16} />;
+  }
   if (type === "activity") {
     return <Zap size={16} />;
   }
@@ -46,9 +49,13 @@ function pinType(value: unknown): string {
   return typeof type === "string" ? type : "any";
 }
 
-function ExecPins({ human }: { human: boolean }) {
+function ExecPins({
+  kind,
+}: {
+  kind: "human" | "activity" | "transform";
+}) {
   return (
-    <div className={classNames("node-exec-row", human && "human")}>
+    <div className={classNames("node-exec-row", kind)}>
       <Handle
         id="exec-in"
         type="target"
@@ -80,7 +87,13 @@ function WorkflowNodeCardComponent({
 }: NodeProps<WorkflowFlowNode>) {
   const node = data.execution;
   const isHuman = node.type === "human.form";
+  const isTransform = node.type === "transform";
   const isActivity = node.type === "activity";
+  const nodeKind = isHuman
+    ? "human"
+    : isTransform
+      ? "transform"
+      : "activity";
   const errorCount = data.errorCount ?? 0;
 
   const activityInputs = isActivity
@@ -93,12 +106,24 @@ function WorkflowNodeCardComponent({
     isHuman && data.form !== undefined
       ? Object.entries(schemaProperties(data.form.jsonSchema))
       : [];
+  const prefillInputs = isHuman
+    ? Object.entries(node.inputMap ?? {}).filter(
+        ([, expression]) => expression.trim().length > 0,
+      )
+    : [];
+  const transformOutputs = isTransform
+    ? Object.entries(node.outputMap ?? {})
+    : [];
 
   return (
     <div
       className={classNames(
         "workflow-node-card",
-        isHuman ? "node-human" : "node-activity",
+        isHuman
+          ? "node-human"
+          : isTransform
+            ? "node-transform"
+            : "node-activity",
         selected && "selected",
         data.isCurrent && "current",
         errorCount > 0 && "has-errors",
@@ -107,7 +132,11 @@ function WorkflowNodeCardComponent({
       <div
         className={classNames(
           "workflow-node-header",
-          isHuman ? "node-header-human" : "node-header-activity",
+          isHuman
+            ? "node-header-human"
+            : isTransform
+              ? "node-header-transform"
+              : "node-header-activity",
         )}
       >
         <span className="workflow-node-icon" aria-hidden="true">
@@ -115,7 +144,13 @@ function WorkflowNodeCardComponent({
         </span>
         <div className="workflow-node-title">
           <strong>{data.label ?? "node"}</strong>
-          <span>{isHuman ? "human.form" : node.type}</span>
+          <span>
+            {isHuman
+              ? "human.form"
+              : isTransform
+                ? "pure transform · immutable"
+                : node.type}
+          </span>
         </div>
         {data.isEntry === true && (
           <span className="node-entry-pill">ENTRY</span>
@@ -131,9 +166,38 @@ function WorkflowNodeCardComponent({
         )}
       </div>
 
-      <ExecPins human={isHuman} />
+      <ExecPins kind={nodeKind} />
 
       <div className="workflow-node-body">
+        {isTransform && (
+          <>
+            <div className="node-meta-row">
+              <span>derived fields</span>
+              <code>{transformOutputs.length}</code>
+            </div>
+            <div className="node-pin-section">
+              <span className="node-pin-section-title">Output pins</span>
+              {transformOutputs.length === 0 ? (
+                <span className="node-pin-empty">No output fields</span>
+              ) : (
+                transformOutputs.map(([field, expression]) => (
+                  <div
+                    key={field}
+                    className="data-pin-row data-pin-output"
+                    title={`${field} ← ${expression}`}
+                  >
+                    <span className="pin-name">{field}</span>
+                    <span className="data-pin-right">
+                      <span className="pin-type">expr</span>
+                      <span className="pin-dot pin-dot-expr" />
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        )}
+
         {isHuman && (
           <>
             <div className="node-meta-row">
@@ -142,6 +206,30 @@ function WorkflowNodeCardComponent({
                 {node.formKey ?? "—"}@v{node.formVersion ?? 1}
               </code>
             </div>
+            {prefillInputs.length > 0 && (
+              <div className="node-pin-section">
+                <span className="node-pin-section-title">
+                  Pre-fill inputs
+                </span>
+                {prefillInputs.map(([field, expression]) => (
+                  <div
+                    key={field}
+                    className="data-pin-row data-pin-input bound"
+                    title={`${field} ← ${expression}`}
+                  >
+                    <span className="data-pin-left">
+                      <span className="pin-dot pin-dot-expr" />
+                      <span className="pin-name">
+                        {humanizeField(field)}
+                      </span>
+                    </span>
+                    <span className="data-pin-right">
+                      <span className="pin-type">expr</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="node-pin-section">
               <span className="node-pin-section-title">Output fields</span>
               {formOutputs.length === 0 ? (

@@ -778,16 +778,25 @@ export function previewSanitizeAndRedact(
 
 // ---------------------------------------------------------------------------
 // Minimal, safe expression evaluator for Meridian's Jint-style edge `when`
-// conditions and `inputMap` path expressions. It intentionally supports only
-// literals, dotted paths and comparison/logical operators — no eval/Function.
+// conditions, inputMap/outputMap transforms and human.form pre-fill. It
+// intentionally supports only literals, safe member access, whitelisted
+// string/math helpers, arithmetic, ternaries and comparison/logical
+// operators — no dynamic code generation.
 // ---------------------------------------------------------------------------
 
-type TokenKind = "number" | "string" | "path" | "operator" | "paren";
+type TokenKind =
+  | "number"
+  | "string"
+  | "identifier"
+  | "operator"
+  | "punctuation";
 
 interface Token {
   kind: TokenKind;
   value: string;
 }
+
+const IDENTIFIER_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*(?:-[A-Za-z0-9_$]+)*/;
 
 function tokenize(expression: string): Token[] {
   const tokens: Token[] = [];
@@ -797,12 +806,6 @@ function tokenize(expression: string): Token[] {
     const char = expression[index];
 
     if (/\s/.test(char)) {
-      index += 1;
-      continue;
-    }
-
-    if (char === "(" || char === ")") {
-      tokens.push({ kind: "paren", value: char });
       index += 1;
       continue;
     }
@@ -828,14 +831,37 @@ function tokenize(expression: string): Token[] {
       continue;
     }
 
-    if (char === ">" || char === "<" || char === "!") {
+    if (
+      char === "(" ||
+      char === ")" ||
+      char === "[" ||
+      char === "]" ||
+      char === "," ||
+      char === "."
+    ) {
+      tokens.push({ kind: "punctuation", value: char });
+      index += 1;
+      continue;
+    }
+
+    if (
+      char === ">" ||
+      char === "<" ||
+      char === "!" ||
+      char === "+" ||
+      char === "-" ||
+      char === "*" ||
+      char === "/" ||
+      char === "?" ||
+      char === ":"
+    ) {
       tokens.push({ kind: "operator", value: char });
       index += 1;
       continue;
     }
 
-    if (char === "-" || /\d/.test(char)) {
-      const match = /^-?\d+(?:\.\d+)?/.exec(expression.slice(index));
+    if (/\d/.test(char)) {
+      const match = /^\d+(?:\.\d+)?/.exec(expression.slice(index));
       if (match !== null) {
         tokens.push({ kind: "number", value: match[0] });
         index += match[0].length;
@@ -865,11 +891,9 @@ function tokenize(expression: string): Token[] {
     }
 
     if (/[A-Za-z_$]/.test(char)) {
-      const match = /^[A-Za-z_$][A-Za-z0-9_$-]*(?:(?:\.[A-Za-z0-9_$-]+)|(?:\[\d+\]))*/.exec(
-        expression.slice(index),
-      );
+      const match = IDENTIFIER_PATTERN.exec(expression.slice(index));
       if (match !== null) {
-        tokens.push({ kind: "path", value: match[0] });
+        tokens.push({ kind: "identifier", value: match[0] });
         index += match[0].length;
         continue;
       }
@@ -883,39 +907,222 @@ function tokenize(expression: string): Token[] {
   return tokens;
 }
 
-function resolvePath(
-  path: string,
+function safeGet(
+  target: Record<string, unknown>,
+  key: string,
+): unknown {
+  if (key === "__proto__" || key === "constructor" || key === "prototype") {
+    return undefined;
+  }
+  if (!Object.prototype.hasOwnProperty.call(target, key)) {
+    return undefined;
+  }
+  return target[key];
+}
+
+function resolveRoot(
+  name: string,
   context: Record<string, unknown>,
 ): unknown {
-  const tokens = path
-    .replace(/\[(\d+)\]/g, ".$1")
-    .split(".")
-    .filter((token) => token.length > 0);
+  return safeGet(context, name);
+}
 
-  let current: unknown = context;
-  for (const token of tokens) {
-    if (Array.isArray(current)) {
-      const index = Number(token);
-      if (!Number.isInteger(index)) {
-        return undefined;
-      }
-      current = current[index];
-      continue;
+function getMember(target: unknown, property: string): unknown {
+  if (isMathNamespace(target)) {
+    if (property === "round") {
+      return MATH_ROUND_FUNCTION;
     }
-
-    if (isRecord(current) && token in current) {
-      current = current[token];
-      continue;
+    if (property === "floor") {
+      return MATH_FLOOR_FUNCTION;
     }
-
+    if (property === "ceil") {
+      return MATH_CEIL_FUNCTION;
+    }
     return undefined;
   }
 
-  return current;
+  if (isCallableReference(target)) {
+    return undefined;
+  }
+
+  if (typeof target === "string") {
+    return property === "length" ? target.length : undefined;
+  }
+
+  if (Array.isArray(target)) {
+    if (property === "length") {
+      return target.length;
+    }
+    return undefined;
+  }
+
+  if (isRecord(target)) {
+    return safeGet(target, property);
+  }
+
+  return undefined;
+}
+
+function getIndexed(target: unknown, key: unknown): unknown {
+  if (typeof target === "string") {
+    if (key === "length") {
+      return target.length;
+    }
+    const index = typeof key === "number" ? key : Number(key);
+    if (!Number.isInteger(index) || index < 0 || index >= target.length) {
+      return undefined;
+    }
+    return target[index];
+  }
+
+  if (Array.isArray(target)) {
+    const index = typeof key === "number" ? key : Number(key);
+    if (!Number.isInteger(index) || index < 0 || index >= target.length) {
+      return undefined;
+    }
+    return target[index];
+  }
+
+  if (isRecord(target) && typeof key === "string") {
+    return safeGet(target, key);
+  }
+
+  return undefined;
 }
 
 function isTruthy(value: unknown): boolean {
   return Boolean(value);
+}
+
+function numericValue(value: unknown): number {
+  return typeof value === "number" ? value : Number(value);
+}
+
+function addValues(left: unknown, right: unknown): unknown {
+  if (typeof left === "string" || typeof right === "string") {
+    return `${String(left)}${String(right)}`;
+  }
+  return numericValue(left) + numericValue(right);
+}
+
+const CALLABLE_REFERENCE = Symbol("meridian.callable");
+const MATH_NAMESPACE_MARKER = Symbol("meridian.math");
+
+type CallableName =
+  | "Number"
+  | "String"
+  | "Boolean"
+  | "Math.round"
+  | "Math.floor"
+  | "Math.ceil";
+
+interface CallableReference {
+  readonly [CALLABLE_REFERENCE]: true;
+  readonly name: CallableName;
+}
+
+function createCallable(name: CallableName): CallableReference {
+  return { [CALLABLE_REFERENCE]: true, name };
+}
+
+const NUMBER_FUNCTION = createCallable("Number");
+const STRING_FUNCTION = createCallable("String");
+const BOOLEAN_FUNCTION = createCallable("Boolean");
+const MATH_ROUND_FUNCTION = createCallable("Math.round");
+const MATH_FLOOR_FUNCTION = createCallable("Math.floor");
+const MATH_CEIL_FUNCTION = createCallable("Math.ceil");
+
+const MATH_NAMESPACE = { [MATH_NAMESPACE_MARKER]: true } as const;
+
+function isCallableReference(value: unknown): value is CallableReference {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { [CALLABLE_REFERENCE]?: unknown })[CALLABLE_REFERENCE] ===
+      true
+  );
+}
+
+function isMathNamespace(value: unknown): value is typeof MATH_NAMESPACE {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { [MATH_NAMESPACE_MARKER]?: unknown })[
+      MATH_NAMESPACE_MARKER
+    ] === true
+  );
+}
+
+function callMember(
+  target: unknown,
+  method: string,
+  args: unknown[],
+): unknown {
+  if (typeof target !== "string") {
+    throw new Error(
+      `Method '${method}' is only supported on string values.`,
+    );
+  }
+
+  switch (method) {
+    case "trim":
+      return target.trim();
+    case "toUpperCase":
+      return target.toUpperCase();
+    case "toLowerCase":
+      return target.toLowerCase();
+    case "replace":
+      return target.replace(String(args[0]), String(args[1]));
+    case "replaceAll":
+      return target.replaceAll(String(args[0]), String(args[1]));
+    case "slice": {
+      const end = args[1] !== undefined ? Number(args[1]) : undefined;
+      return end === undefined
+        ? target.slice(Number(args[0]))
+        : target.slice(Number(args[0]), end);
+    }
+    case "substring": {
+      const end = args[1] !== undefined ? Number(args[1]) : undefined;
+      return end === undefined
+        ? target.substring(Number(args[0]))
+        : target.substring(Number(args[0]), end);
+    }
+    case "includes":
+      return target.includes(String(args[0]));
+    case "startsWith":
+      return target.startsWith(String(args[0]));
+    case "endsWith":
+      return target.endsWith(String(args[0]));
+    case "split":
+      return target.split(String(args[0]));
+    default:
+      throw new Error(`Unsupported string method '${method}'.`);
+  }
+}
+
+function callValue(value: unknown, args: unknown[]): unknown {
+  if (!isCallableReference(value)) {
+    throw new Error(
+      "Only whitelisted helpers (Number, String, Boolean, Math.round/floor/ceil) may be called.",
+    );
+  }
+
+  switch (value.name) {
+    case "Number":
+      return Number(args[0]);
+    case "String":
+      return String(args[0]);
+    case "Boolean":
+      return Boolean(args[0]);
+    case "Math.round":
+      return Math.round(Number(args[0]));
+    case "Math.floor":
+      return Math.floor(Number(args[0]));
+    case "Math.ceil":
+      return Math.ceil(Number(args[0]));
+    default:
+      throw new Error("Unsupported function call.");
+  }
 }
 
 class ExpressionParser {
@@ -927,13 +1134,31 @@ class ExpressionParser {
   ) {}
 
   parse(): unknown {
-    const value = this.parseOr();
+    const value = this.parseConditional();
     if (this.position < this.tokens.length) {
       throw new Error(
         `Unexpected token '${this.tokens[this.position].value}' in expression.`,
       );
     }
+    if (isCallableReference(value) || isMathNamespace(value)) {
+      throw new Error(
+        "Function references must be invoked with arguments in expressions.",
+      );
+    }
     return value;
+  }
+
+  private parseConditional(): unknown {
+    const condition = this.parseOr();
+    if (this.matchOperator("?")) {
+      const whenTrue = this.parseConditional();
+      if (!this.matchOperator(":")) {
+        throw new Error("Expected ':' in ternary expression.");
+      }
+      const whenFalse = this.parseConditional();
+      return isTruthy(condition) ? whenTrue : whenFalse;
+    }
+    return condition;
   }
 
   private parseOr(): unknown {
@@ -971,16 +1196,16 @@ class ExpressionParser {
   }
 
   private parseRelational(): unknown {
-    let left = this.parseUnary();
+    let left = this.parseAdditive();
     for (;;) {
       if (this.matchOperator(">=")) {
-        left = this.compare(left, this.parseUnary(), (a, b) => a >= b);
+        left = this.compare(left, this.parseAdditive(), (a, b) => a >= b);
       } else if (this.matchOperator("<=")) {
-        left = this.compare(left, this.parseUnary(), (a, b) => a <= b);
+        left = this.compare(left, this.parseAdditive(), (a, b) => a <= b);
       } else if (this.matchOperator(">")) {
-        left = this.compare(left, this.parseUnary(), (a, b) => a > b);
+        left = this.compare(left, this.parseAdditive(), (a, b) => a > b);
       } else if (this.matchOperator("<")) {
-        left = this.compare(left, this.parseUnary(), (a, b) => a < b);
+        left = this.compare(left, this.parseAdditive(), (a, b) => a < b);
       } else {
         return left;
       }
@@ -1002,11 +1227,89 @@ class ExpressionParser {
     return predicate(left as number, right as number);
   }
 
+  private parseAdditive(): unknown {
+    let left = this.parseMultiplicative();
+    for (;;) {
+      if (this.matchOperator("+")) {
+        left = addValues(left, this.parseMultiplicative());
+      } else if (this.matchOperator("-")) {
+        left = numericValue(left) - numericValue(this.parseMultiplicative());
+      } else {
+        return left;
+      }
+    }
+  }
+
+  private parseMultiplicative(): unknown {
+    let left = this.parseUnary();
+    for (;;) {
+      if (this.matchOperator("*")) {
+        left = numericValue(left) * numericValue(this.parseUnary());
+      } else if (this.matchOperator("/")) {
+        const divisor = numericValue(this.parseUnary());
+        if (divisor === 0) {
+          throw new Error("Division by zero in expression.");
+        }
+        left = numericValue(left) / divisor;
+      } else {
+        return left;
+      }
+    }
+  }
+
   private parseUnary(): unknown {
     if (this.matchOperator("!")) {
       return !isTruthy(this.parseUnary());
     }
-    return this.parsePrimary();
+    if (this.matchOperator("-")) {
+      return -numericValue(this.parseUnary());
+    }
+    if (this.matchOperator("+")) {
+      return numericValue(this.parseUnary());
+    }
+    return this.parsePostfix();
+  }
+
+  private parsePostfix(): unknown {
+    let value = this.parsePrimary();
+
+    for (;;) {
+      if (this.matchPunctuation(".")) {
+        const property = this.tokens[this.position];
+        if (property?.kind !== "identifier") {
+          throw new Error(
+            "Expected a property name after '.' in expression.",
+          );
+        }
+        this.position += 1;
+        if (this.matchPunctuation("(")) {
+          const args = this.parseArgumentsAfterOpen();
+          const member = getMember(value, property.value);
+          value = isCallableReference(member)
+            ? callValue(member, args)
+            : callMember(value, property.value, args);
+        } else {
+          value = getMember(value, property.value);
+        }
+        continue;
+      }
+
+      if (this.matchPunctuation("[")) {
+        const key = this.parseConditional();
+        if (!this.matchPunctuation("]")) {
+          throw new Error("Missing closing bracket in expression.");
+        }
+        value = getIndexed(value, key);
+        continue;
+      }
+
+      if (this.matchPunctuation("(")) {
+        value = callValue(value, this.parseArgumentsAfterOpen());
+        continue;
+      }
+
+      return value;
+    }
   }
 
   private parsePrimary(): unknown {
@@ -1025,37 +1328,75 @@ class ExpressionParser {
       return token.value;
     }
 
-    if (token.kind === "path") {
+    if (token.kind === "punctuation" && token.value === "(") {
       this.position += 1;
-      if (token.value === "true") {
-        return true;
-      }
-      if (token.value === "false") {
-        return false;
-      }
-      if (token.value === "null" || token.value === "undefined") {
-        return null;
-      }
-      return resolvePath(token.value, this.context);
-    }
-
-    if (token.kind === "paren" && token.value === "(") {
-      this.position += 1;
-      const value = this.parseOr();
-      const closing = this.tokens[this.position];
-      if (closing?.kind !== "paren" || closing.value !== ")") {
+      const value = this.parseConditional();
+      if (!this.matchPunctuation(")")) {
         throw new Error("Missing closing parenthesis in expression.");
       }
-      this.position += 1;
       return value;
+    }
+
+    if (token.kind === "identifier") {
+      this.position += 1;
+      switch (token.value) {
+        case "true":
+          return true;
+        case "false":
+          return false;
+        case "null":
+        case "undefined":
+          return null;
+        case "Number":
+          return NUMBER_FUNCTION;
+        case "String":
+          return STRING_FUNCTION;
+        case "Boolean":
+          return BOOLEAN_FUNCTION;
+        case "Math":
+          return MATH_NAMESPACE;
+        default:
+          return resolveRoot(token.value, this.context);
+      }
     }
 
     throw new Error(`Unexpected token '${token.value}' in expression.`);
   }
 
+  private parseArgumentsAfterOpen(): unknown[] {
+    const args: unknown[] = [];
+    if (this.matchPunctuation(")")) {
+      return args;
+    }
+
+    for (;;) {
+      args.push(this.parseConditional());
+      if (this.matchPunctuation(")")) {
+        return args;
+      }
+      if (!this.matchPunctuation(",")) {
+        throw new Error(
+          "Expected ',' or ')' in function argument list.",
+        );
+      }
+    }
+  }
+
   private matchOperator(operator: string): boolean {
     const token = this.tokens[this.position];
     if (token?.kind === "operator" && token.value === operator) {
+      this.position += 1;
+      return true;
+    }
+    return false;
+  }
+
+  private matchPunctuation(punctuation: string): boolean {
+    const token = this.tokens[this.position];
+    if (
+      token?.kind === "punctuation" &&
+      token.value === punctuation
+    ) {
       this.position += 1;
       return true;
     }
@@ -1443,6 +1784,8 @@ export class OfflineMeridianClient implements MeridianClient {
       this.suspendHumanStep(bucket, stored, entryNodeId, actor, now, true);
     } else if (entryNode.type === "activity") {
       this.executeActivityNode(bucket, stored, entryNodeId, actor, now);
+    } else if (entryNode.type === "transform") {
+      this.executeTransformNode(bucket, stored, entryNodeId, actor, now);
     } else {
       throw conflict(
         `Entry node '${entryNodeId}' has unsupported type '${entryNode.type}'.`,
@@ -1796,6 +2139,30 @@ export class OfflineMeridianClient implements MeridianClient {
       );
     }
 
+    const inputMap = node.inputMap ?? {};
+    if (Object.keys(inputMap).length > 0) {
+      const prefill: Record<string, unknown> = {};
+      const context = this.buildExpressionContext(stored);
+      for (const [field, expression] of Object.entries(inputMap)) {
+        prefill[field] = evaluateExpression(expression, context);
+      }
+      step.input = clone(prefill);
+      this.appendAudit(
+        bucket,
+        run.runId,
+        "ExpressionEvaluated",
+        actor,
+        run.traceParent,
+        {
+          nodeId,
+          kind: "prefillInputMap",
+          expressions: inputMap,
+          result: clone(prefill),
+        },
+        now,
+      );
+    }
+
     this.appendAudit(
       bucket,
       run.runId,
@@ -1983,6 +2350,106 @@ export class OfflineMeridianClient implements MeridianClient {
     this.advanceFromNode(bucket, stored, nodeId, actor, now);
   }
 
+  private executeTransformNode(
+    bucket: TenantBucket,
+    stored: StoredRun,
+    nodeId: string,
+    actor: AuthSession,
+    now: string,
+  ): void {
+    const run = stored.detail;
+    const node = stored.definition.execution.nodes[nodeId];
+    let step = run.steps.find(
+      (candidate) => candidate.nodeId === nodeId,
+    );
+
+    if (step?.status === "Succeeded") {
+      return;
+    }
+
+    if (step === undefined) {
+      step = {
+        stepId: createUuid(),
+        nodeId,
+        nodeType: "transform",
+        status: "Running",
+        attempt: 1,
+        idempotencyKey: `${run.runId}:${nodeId}:1`,
+        input: clone(run.input),
+        output: null,
+        errorMessage: null,
+        assignedRoles: [],
+        formKey: null,
+        formVersion: null,
+        startedAt: now,
+        completedAt: null,
+      };
+      run.steps.push(step);
+    } else {
+      step.nodeType = "transform";
+      step.status = "Running";
+      step.input = clone(run.input);
+      step.output = null;
+      step.errorMessage = null;
+      step.startedAt = now;
+      step.completedAt = null;
+    }
+
+    run.status = "Running";
+    run.currentNodeId = nodeId;
+    run.updatedAt = now;
+
+    this.appendAudit(
+      bucket,
+      run.runId,
+      "StepStarted",
+      actor,
+      run.traceParent,
+      { nodeId, nodeType: "transform", attempt: step.attempt },
+      now,
+    );
+
+    const expressions = node.outputMap ?? {};
+    const transformed: Record<string, unknown> = {};
+    const context = this.buildExpressionContext(stored);
+    for (const [field, expression] of Object.entries(expressions)) {
+      transformed[field] = evaluateExpression(expression, context);
+    }
+
+    this.appendAudit(
+      bucket,
+      run.runId,
+      "ExpressionEvaluated",
+      actor,
+      run.traceParent,
+      {
+        nodeId,
+        kind: "transform",
+        expressions,
+        result: clone(transformed),
+      },
+      now,
+    );
+
+    step.output = clone(transformed);
+    step.status = "Succeeded";
+    step.completedAt = now;
+    step.errorMessage = null;
+    run.updatedAt = now;
+
+    this.appendAudit(
+      bucket,
+      run.runId,
+      "StepSucceeded",
+      actor,
+      run.traceParent,
+      { nodeId, attempt: step.attempt, output: clone(transformed) },
+      now,
+    );
+
+    this.advanceFromNode(bucket, stored, nodeId, actor, now);
+  }
+
   private advanceFromNode(
     bucket: TenantBucket,
     stored: StoredRun,
@@ -2080,6 +2547,9 @@ export class OfflineMeridianClient implements MeridianClient {
       if (nextNode.type === "activity") {
         hasActivity = true;
         this.executeActivityNode(bucket, stored, target, actor, now);
+      } else if (nextNode.type === "transform") {
+        hasActivity = true;
+        this.executeTransformNode(bucket, stored, target, actor, now);
       } else if (nextNode.type === "human.form") {
         firstHuman = firstHuman ?? target;
         this.suspendHumanStep(bucket, stored, target, actor, now, false);

@@ -6,6 +6,7 @@ import {
   Flag,
   GitBranch,
   Plus,
+  Sparkles,
   Trash2,
   Zap,
 } from "lucide-react";
@@ -52,6 +53,13 @@ const ROLE_PRESETS = [
 ];
 
 const CONDITION_SNIPPETS = [">= 70", "=== true", '=== "approve"', "&&"];
+const TRANSFORM_SNIPPETS = [
+  ".trim().toUpperCase()",
+  ".trim().toLowerCase()",
+  "+ ' - ' +",
+  "Number(...)",
+  ".length",
+];
 
 export function NodeDetailsPanel({
   definition,
@@ -124,6 +132,7 @@ export function NodeDetailsPanel({
     nodeId: string,
     field: string,
     expression: string,
+    options: { pruneEmpty?: boolean } = {},
   ) => {
     const current = definition.execution.nodes[nodeId];
     if (current === undefined) {
@@ -135,7 +144,82 @@ export function NodeDetailsPanel({
     } else {
       inputMap[field] = expression;
     }
-    patchNode(nodeId, { inputMap });
+
+    const nextNode: WorkflowNode = { ...current, inputMap };
+    if (options.pruneEmpty === true && Object.keys(inputMap).length === 0) {
+      delete nextNode.inputMap;
+    }
+
+    onChange({
+      ...definition,
+      execution: {
+        ...definition.execution,
+        nodes: {
+          ...definition.execution.nodes,
+          [nodeId]: nextNode,
+        },
+      },
+    });
+  };
+
+  const updateOutputMap = (
+    nodeId: string,
+    field: string,
+    expression: string,
+    options: { removeEmpty?: boolean } = {},
+  ) => {
+    const current = definition.execution.nodes[nodeId];
+    if (current === undefined) {
+      return;
+    }
+    const outputMap = { ...(current.outputMap ?? {}) };
+    if (options.removeEmpty === true && expression.trim() === "") {
+      delete outputMap[field];
+    } else {
+      outputMap[field] = expression;
+    }
+    patchNode(nodeId, { outputMap });
+  };
+
+  const removeOutputField = (nodeId: string, field: string) => {
+    const current = definition.execution.nodes[nodeId];
+    if (current === undefined) {
+      return;
+    }
+    const outputMap = { ...(current.outputMap ?? {}) };
+    delete outputMap[field];
+    patchNode(nodeId, { outputMap });
+  };
+
+  const renameOutputField = (
+    nodeId: string,
+    oldField: string,
+    requestedField: string,
+  ) => {
+    const current = definition.execution.nodes[nodeId];
+    if (current === undefined) {
+      return;
+    }
+    const newField = requestedField.trim();
+    if (newField.length === 0 || newField === oldField) {
+      return;
+    }
+    const outputMap = { ...(current.outputMap ?? {}) };
+    if (!(oldField in outputMap)) {
+      return;
+    }
+    if (newField in outputMap) {
+      onNotify(
+        "Rename rejected",
+        `Output field '${newField}' already exists on this transform.`,
+      );
+      return;
+    }
+    const renamed: Record<string, string> = {};
+    for (const [field, expression] of Object.entries(outputMap)) {
+      renamed[field === oldField ? newField : field] = expression;
+    }
+    patchNode(nodeId, { outputMap: renamed });
   };
 
   const handleRename = () => {
@@ -361,6 +445,9 @@ export function NodeDetailsPanel({
             }
             onPatchNode={patchNode}
             onUpdateInputMap={updateInputMap}
+            onUpdateOutputMap={updateOutputMap}
+            onRenameOutputField={renameOutputField}
+            onRemoveOutputField={removeOutputField}
             onNotify={onNotify}
           />
         )}
@@ -422,7 +509,20 @@ interface NodeDetailsProps {
     nodeId: string,
     field: string,
     expression: string,
+    options?: { pruneEmpty?: boolean },
   ) => void;
+  onUpdateOutputMap: (
+    nodeId: string,
+    field: string,
+    expression: string,
+    options?: { removeEmpty?: boolean },
+  ) => void;
+  onRenameOutputField: (
+    nodeId: string,
+    oldField: string,
+    newField: string,
+  ) => void;
+  onRemoveOutputField: (nodeId: string, field: string) => void;
   onNotify: (title: string, message: string) => void;
 }
 
@@ -446,6 +546,9 @@ function NodeDetails({
   onSetEntry,
   onPatchNode,
   onUpdateInputMap,
+  onUpdateOutputMap,
+  onRenameOutputField,
+  onRemoveOutputField,
   onNotify,
 }: NodeDetailsProps) {
   const isEntry = definition.execution.entryNodeId === nodeId;
@@ -483,6 +586,137 @@ function NodeDetails({
   const [focusedBinding, setFocusedBinding] = useState<string | null>(null);
   const [customExpressionFocused, setCustomExpressionFocused] =
     useState(false);
+  const [focusedOutputField, setFocusedOutputField] = useState<
+    string | null
+  >(null);
+  const [customOutputFocused, setCustomOutputFocused] = useState(false);
+  const [newOutputKey, setNewOutputKey] = useState("");
+  const [newOutputExpression, setNewOutputExpression] = useState("");
+  const [focusedPrefillField, setFocusedPrefillField] = useState<
+    string | null
+  >(null);
+  const [prefillDraftKey, setPrefillDraftKey] = useState("");
+  const [prefillDraftExpression, setPrefillDraftExpression] = useState("");
+  const [prefillDraftFocused, setPrefillDraftFocused] = useState(false);
+
+  const outputMap = node.outputMap ?? {};
+  const outputFieldNames = Object.keys(outputMap);
+  const selectedForm = forms.find(
+    (form) =>
+      form.formKey === node.formKey && form.version === node.formVersion,
+  );
+  const prefillProperties = schemaProperties(selectedForm?.jsonSchema);
+  const prefillFieldNames = Object.keys(prefillProperties);
+  const prefillKeys = Object.keys(node.inputMap ?? {});
+  const customPrefillKeys = prefillKeys.filter(
+    (field) => !prefillFieldNames.includes(field),
+  );
+  const [prefillOpen, setPrefillOpen] = useState(prefillKeys.length > 0);
+
+  useEffect(() => {
+    setFocusedBinding(null);
+    setCustomExpressionFocused(false);
+    setFocusedOutputField(null);
+    setCustomOutputFocused(false);
+    setFocusedPrefillField(null);
+    setPrefillDraftFocused(false);
+    setPrefillOpen(Object.keys(node.inputMap ?? {}).length > 0);
+    // Only reset transient editor state when a different node is selected.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodeId]);
+
+  const addOutputField = () => {
+    const key = newOutputKey.trim();
+    if (key.length === 0) {
+      return;
+    }
+    if (key in outputMap) {
+      onNotify(
+        "Duplicate output field",
+        `Output field '${key}' already exists on this transform.`,
+      );
+      return;
+    }
+    onUpdateOutputMap(nodeId, key, newOutputExpression);
+    setNewOutputKey("");
+    setNewOutputExpression("");
+  };
+
+  const appendToOutputExpression = (text: string) => {
+    if (
+      focusedOutputField !== null &&
+      outputFieldNames.includes(focusedOutputField)
+    ) {
+      onUpdateOutputMap(
+        nodeId,
+        focusedOutputField,
+        `${outputMap[focusedOutputField] ?? ""}${text}`,
+      );
+      return;
+    }
+    if (customOutputFocused) {
+      setNewOutputExpression((current) => `${current}${text}`);
+      return;
+    }
+    const firstField = outputFieldNames[0];
+    if (firstField !== undefined) {
+      onUpdateOutputMap(
+        nodeId,
+        firstField,
+        `${outputMap[firstField] ?? ""}${text}`,
+      );
+      return;
+    }
+    if (newOutputKey.trim().length > 0 || newOutputExpression.length > 0) {
+      setNewOutputExpression((current) => `${current}${text}`);
+      return;
+    }
+    setNewOutputExpression(text);
+  };
+
+  const insertPrefillChip = (chip: string) => {
+    if (
+      focusedPrefillField !== null &&
+      (prefillFieldNames.includes(focusedPrefillField) ||
+        customPrefillKeys.includes(focusedPrefillField))
+    ) {
+      onUpdateInputMap(nodeId, focusedPrefillField, chip, {
+        pruneEmpty: true,
+      });
+      return;
+    }
+    if (prefillDraftFocused) {
+      setPrefillDraftExpression((current) => `${current}${chip}`);
+      return;
+    }
+    const firstEmpty = prefillFieldNames.find(
+      (field) => (node.inputMap?.[field] ?? "").trim() === "",
+    );
+    if (firstEmpty !== undefined) {
+      onUpdateInputMap(nodeId, firstEmpty, chip, { pruneEmpty: true });
+      return;
+    }
+    if (prefillDraftKey.trim().length > 0) {
+      setPrefillDraftExpression(chip);
+      return;
+    }
+    onNotify(
+      "Choose a pre-fill field",
+      "Focus a pre-fill expression or enter a custom field name before inserting a variable.",
+    );
+  };
+
+  const addPrefillBinding = () => {
+    const key = prefillDraftKey.trim();
+    if (key.length === 0) {
+      return;
+    }
+    onUpdateInputMap(nodeId, key, prefillDraftExpression.trim(), {
+      pruneEmpty: true,
+    });
+    setPrefillDraftKey("");
+    setPrefillDraftExpression("");
+  };
 
   const toggleRole = (role: string) => {
     const nextRoles = roles.includes(role)
@@ -515,7 +749,13 @@ function NodeDetails({
       <section className="details-section">
         <div className="details-section-heading">
           <div>
-            <h3>{node.type === "human.form" ? "Human Form Node" : "Activity Node"}</h3>
+            <h3>
+              {node.type === "human.form"
+                ? "Human Form Node"
+                : node.type === "transform"
+                  ? "Pure Transform Node"
+                  : "Activity Node"}
+            </h3>
             <code>{nodeId}</code>
           </div>
           {isEntry && <span className="node-entry-pill">ENTRY</span>}
@@ -686,6 +926,139 @@ function NodeDetails({
               </button>
             </div>
           </div>
+        </section>
+      )}
+
+      {node.type === "human.form" && (
+        <section className="details-section">
+          <details
+            className="prefill-details"
+            open={prefillOpen}
+            onToggle={(event) => setPrefillOpen(event.currentTarget.open)}
+          >
+            <summary className="prefill-summary">
+              <span>
+                Pre-fill Input Map (<code>inputMap</code>)
+              </span>
+              <span className="prefill-count">{prefillKeys.length}</span>
+            </summary>
+            <div className="prefill-body">
+              <p className="details-hint">
+                Bind upstream outputs to form fields. Values are evaluated
+                when the run suspends and persisted on <code>step.input</code>.
+              </p>
+
+              {prefillFieldNames.map((field) => {
+                const schema = prefillProperties[field];
+                const expression = node.inputMap?.[field] ?? "";
+                return (
+                  <div key={field} className="binding-row">
+                    <div className="binding-row-header">
+                      <span>{humanizeField(field)}</span>
+                      <code>
+                        {typeof schema?.type === "string"
+                          ? schema.type
+                          : "any"}
+                      </code>
+                    </div>
+                    <input
+                      className="binding-input"
+                      value={expression}
+                      placeholder="steps.normalize_vendor.output.normalizedCompany"
+                      onFocus={() => {
+                        setFocusedPrefillField(field);
+                        setPrefillDraftFocused(false);
+                      }}
+                      onChange={(event) =>
+                        onUpdateInputMap(nodeId, field, event.target.value, {
+                          pruneEmpty: true,
+                        })
+                      }
+                    />
+                  </div>
+                );
+              })}
+
+              {customPrefillKeys.map((field) => (
+                <div key={field} className="binding-row custom">
+                  <div className="binding-row-header">
+                    <span>{field}</span>
+                    <button
+                      type="button"
+                      className="icon-button tiny"
+                      onClick={() =>
+                        onUpdateInputMap(nodeId, field, "", {
+                          pruneEmpty: true,
+                        })
+                      }
+                      title="Remove pre-fill binding"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                  <input
+                    className="binding-input"
+                    value={node.inputMap?.[field] ?? ""}
+                    placeholder="steps.node.output.field"
+                    onFocus={() => {
+                      setFocusedPrefillField(field);
+                      setPrefillDraftFocused(false);
+                    }}
+                    onChange={(event) =>
+                      onUpdateInputMap(nodeId, field, event.target.value, {
+                        pruneEmpty: true,
+                      })
+                    }
+                  />
+                </div>
+              ))}
+
+              <div className="custom-binding-editor">
+                <input
+                  value={prefillDraftKey}
+                  onChange={(event) =>
+                    setPrefillDraftKey(event.target.value)
+                  }
+                  onFocus={() => setPrefillDraftFocused(false)}
+                  placeholder="customField"
+                />
+                <input
+                  value={prefillDraftExpression}
+                  onChange={(event) =>
+                    setPrefillDraftExpression(event.target.value)
+                  }
+                  onFocus={() => setPrefillDraftFocused(true)}
+                  placeholder="steps.node.output.field"
+                />
+                <button
+                  type="button"
+                  className="secondary-button small"
+                  onClick={addPrefillBinding}
+                >
+                  <Plus size={12} />
+                  Add pre-fill
+                </button>
+              </div>
+
+              {upstreamChips.length > 0 && (
+                <div className="chip-section">
+                  <span className="details-label">Upstream variables</span>
+                  <div className="chip-row">
+                    {upstreamChips.map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        className="variable-chip"
+                        onClick={() => insertPrefillChip(chip)}
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </details>
         </section>
       )}
 
@@ -898,6 +1271,177 @@ function NodeDetails({
           </section>
         </>
       )}
+
+      {node.type === "transform" && (
+        <section className="details-section">
+          <h4>
+            <Sparkles size={14} />
+            Output Map (<code>outputMap</code>)
+          </h4>
+          <div className="transform-info-banner">
+            <Sparkles size={14} />
+            <p>
+              Pure Jint transform produces a new immutable{" "}
+              <code>steps.{nodeId}.output</code>. Prior step outputs are never
+              mutated, preserving audit integrity.
+            </p>
+          </div>
+
+          {outputFieldNames.length === 0 ? (
+            <p className="details-hint">
+              No output fields yet. Add one below.
+            </p>
+          ) : (
+            outputFieldNames.map((field) => (
+              <OutputFieldRow
+                key={field}
+                field={field}
+                expression={outputMap[field] ?? ""}
+                onFocus={() => {
+                  setFocusedOutputField(field);
+                  setCustomOutputFocused(false);
+                }}
+                onExpressionChange={(expression) =>
+                  onUpdateOutputMap(nodeId, field, expression)
+                }
+                onRename={(nextField) =>
+                  onRenameOutputField(nodeId, field, nextField)
+                }
+                onRemove={() => onRemoveOutputField(nodeId, field)}
+              />
+            ))
+          )}
+
+          <div className="custom-binding-editor">
+            <input
+              value={newOutputKey}
+              onChange={(event) => setNewOutputKey(event.target.value)}
+              onFocus={() => setCustomOutputFocused(false)}
+              placeholder="derivedField"
+            />
+            <input
+              value={newOutputExpression}
+              onChange={(event) =>
+                setNewOutputExpression(event.target.value)
+              }
+              onFocus={() => setCustomOutputFocused(true)}
+              placeholder="steps.node.output.field"
+            />
+            <button
+              type="button"
+              className="secondary-button small"
+              onClick={addOutputField}
+            >
+              <Plus size={12} />
+              Add Output Field
+            </button>
+          </div>
+
+          <div className="chip-section">
+            <span className="details-label">Transform Helpers</span>
+            <div className="transform-helper-row">
+              {TRANSFORM_SNIPPETS.map((snippet) => (
+                <button
+                  key={snippet}
+                  type="button"
+                  className="snippet-chip"
+                  onClick={() => appendToOutputExpression(snippet)}
+                >
+                  {snippet}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {upstreamChips.length > 0 && (
+            <div className="chip-section">
+              <span className="details-label">Upstream variables</span>
+              <div className="chip-row">
+                {upstreamChips.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    className="variable-chip"
+                    onClick={() => appendToOutputExpression(chip)}
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+
+interface OutputFieldRowProps {
+  field: string;
+  expression: string;
+  onFocus: () => void;
+  onExpressionChange: (expression: string) => void;
+  onRename: (field: string) => void;
+  onRemove: () => void;
+}
+
+function OutputFieldRow({
+  field,
+  expression,
+  onFocus,
+  onExpressionChange,
+  onRename,
+  onRemove,
+}: OutputFieldRowProps) {
+  const [fieldDraft, setFieldDraft] = useState(field);
+
+  useEffect(() => {
+    setFieldDraft(field);
+  }, [field]);
+
+  const commitFieldName = () => {
+    if (fieldDraft.trim() !== field) {
+      onRename(fieldDraft);
+    }
+  };
+
+  return (
+    <div className="binding-row">
+      <div className="binding-row-header">
+        <input
+          className="output-field-key-input"
+          value={fieldDraft}
+          aria-label={`Derived output field ${field}`}
+          onChange={(event) => setFieldDraft(event.target.value)}
+          onBlur={commitFieldName}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commitFieldName();
+              event.currentTarget.blur();
+            } else if (event.key === "Escape") {
+              setFieldDraft(field);
+            }
+          }}
+          spellCheck={false}
+        />
+        <button
+          type="button"
+          className="icon-button tiny"
+          onClick={onRemove}
+          title="Remove output field"
+        >
+          <Trash2 size={11} />
+        </button>
+      </div>
+      <input
+        className="binding-input"
+        value={expression}
+        placeholder="steps.node.output.field"
+        onFocus={onFocus}
+        onChange={(event) => onExpressionChange(event.target.value)}
+        spellCheck={false}
+      />
     </div>
   );
 }

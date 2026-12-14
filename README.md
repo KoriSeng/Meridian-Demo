@@ -21,7 +21,7 @@ from Meridian's `packages/designer-reactflow`.
 
 | Area | What it demonstrates |
 | :--- | :--- |
-| **Visual DAG Designer** | UE5 Blueprint-style three-pane editor: searchable node palette (Human Forms + Activities), drag/drop and right-click spawning, ▷ exec-pin wiring, typed data pins, Blueprint Details inspector, client-side DAG compiler with diagnostics tray, Undo/Redo, Auto-Layout, Save Draft and **Publish & Run**. The engine-owned `execution` graph stays separate from the designer-owned `canvas`. |
+| **Visual DAG Designer** | UE5 Blueprint-style three-pane editor: searchable node palette (Human Forms + Activities + Logic / Transform), drag/drop and right-click spawning, ▷ exec-pin wiring, typed data pins, Blueprint Details inspector, client-side DAG compiler with diagnostics tray, Undo/Redo, Auto-Layout, Save Draft and **Publish & Run**. The engine-owned `execution` graph stays separate from the designer-owned `canvas`. |
 | **Form Studio** | Visual three-pane Dual-Schema builder: tenant form library with versioning, drag-free field cards (string/number/integer/boolean/enum), constraints, `x-write-roles` / `x-read-roles` / `x-redact-mode`, a persona-aware live preview with sanitize/validate/redact dry runs, and save via `POST /api/v1/forms`. Saved forms flow straight into the Blueprint palette and node inspector. |
 | **Runner & Dual-Schema Form** | Starts a run on any published workflow version (`v1`, `v2`, …) with the selected version pinned on every run. Renders `vendor-profile`, `risk-signoff` or `compliance-review` from `jsonSchema` + `uiSchema`. Includes high-risk, low-risk and invalid presets plus a **Simulate Mass-Assignment Attack** toggle. |
 | **RBAC Redaction & RLS Inspector** | Reads the same submission as all three personas to show `taxId` redacted, revealed, and hidden by tenant isolation. |
@@ -85,17 +85,21 @@ exploring without infrastructure.
 The **Visual DAG Designer** is a three-pane Blueprint editor:
 
 - **Left — Blueprint Palette.** Search Human Forms (`vendor-profile`,
-  `risk-signoff`, `compliance-review`, or a custom template) and Activities
-  (`compliance.sanctions-screen`, `compliance.kyb-verify`, `notify.webhook`,
-  `erp.provision-vendor`). Drag an item onto the canvas, or click it to spawn a
-  uniquely-named snake_case node near the existing graph.
+  `risk-signoff`, `compliance-review`, or a custom template), Logic / Transform
+  (`transform`) nodes, and Activities (`compliance.sanctions-screen`,
+  `compliance.kyb-verify`, `notify.webhook`, `erp.provision-vendor`). Drag an
+  item onto the canvas, or click it to spawn a uniquely-named snake_case node
+  near the existing graph.
 - **Center — React Flow canvas.** Every node has a colored header (cyan-blue for
-  `human.form`, emerald for `activity`), a gold `ENTRY` pill on the entry node,
-  white `▷` **exec pins** for control-flow wiring, and typed data pins. Activity
-  input pins show whether they are bound in `inputMap`; activity output pins and
-  human form output fields are generated from the catalog/form JSON Schemas.
-  Nodes with compiler errors get a red ring and an error-count badge, and the
-  selected run's step status appears as an overlay badge.
+  `human.form`, violet for `transform`, emerald for `activity`), a gold `ENTRY`
+  pill on the entry node, white `▷` **exec pins** for control-flow wiring, and
+  typed data pins. Activity input pins show whether they are bound in
+  `inputMap`; transform output pins are derived from `outputMap`; activity
+  output pins and human form output fields are generated from the
+  catalog/form JSON Schemas. Human form nodes also show a compact **Pre-fill
+  inputs** section when `inputMap` binds upstream values. Nodes with compiler
+  errors get a red ring and an error-count badge, and the selected run's step
+  status appears as an overlay badge.
 - **Right — Blueprint Details.** Click a node to edit its Node ID (safe rename
   rewrites `entryNodeId`, wires, canvas positions and downstream
   `steps.<oldId>.` references), set it as entry, duplicate/delete it, choose a
@@ -128,6 +132,37 @@ Dragging nodes or running Auto-Layout updates only `canvas.nodes` —
 **Execution JSON** stays byte-for-byte equivalent to the pinned engine graph.
 The **Activity Catalog** tab shows the auto-generated input/output JSON Schemas
 for all four activities.
+
+### Pure Transform (`transform`) & Human Pre-fill (`inputMap`)
+
+- **Pure Transform nodes** are violet UE5 Blueprint nodes that shape data with
+  sandboxed Jint-style expressions. Their `outputMap` produces a brand-new
+  immutable `steps.<nodeId>.output`; prior step outputs are never mutated, so
+  the audit trail stays intact. The palette ships a blank **Pure Transform**
+  plus a **Normalize Vendor Fields** preset using `trim()`, `toUpperCase()`,
+  string concatenation and `length`.
+- **Transform Details.** Each derived output field is editable (rename or
+  delete it with the trash button) and has a monospace expression input. Empty
+  expressions stay visible while you type instead of deleting the row.
+  **Transform Helpers** chips append common snippets, and **Upstream
+  variables** chips insert `steps.<id>.output.<field>` references into the
+  focused expression.
+- **Human Form pre-fill.** The `human.form` inspector exposes a collapsible
+  **Pre-fill Input Map (`inputMap`)** section. Map any form field (or a custom
+  key) to an upstream expression such as
+  `companyName <- steps.normalize_vendor.output.normalizedCompany`. Empty
+  expressions remove the binding; when the last binding is removed the empty
+  `inputMap` is omitted entirely.
+- **Runner pre-fill.** When a run suspends on a `human.form` with a non-empty
+  `step.input`, the Runner shows a **Pre-filled from upstream (`inputMap`)**
+  banner, initializes the form with those values, and marks the fields with a
+  subtle **Pre-filled** badge. Values remain editable before submission.
+- **Offline parity.** The in-browser engine evaluates transform `outputMap`
+  and human `inputMap` with the same safe, CSP-friendly expression parser used
+  by edge conditions (no `eval`, no `new Function`). Transform steps emit
+  `StepStarted`, `ExpressionEvaluated` (`kind: "transform"`) and
+  `StepSucceeded`; pre-filled human steps emit `ExpressionEvaluated`
+  (`kind: "prefillInputMap"`).
 
 ### 2. Form Studio — Visual Dual-Schema Authoring
 

@@ -14,6 +14,7 @@ interface DualSchemaFormProps {
   onChange: (values: Record<string, unknown>) => void;
   errors?: Record<string, string[]>;
   disabled?: boolean;
+  prefilledFields?: string[];
 }
 
 function pointerToken(scope: string): string | null {
@@ -107,6 +108,7 @@ export function DualSchemaForm({
   onChange,
   errors = {},
   disabled = false,
+  prefilledFields = [],
 }: DualSchemaFormProps) {
   const schema = form.jsonSchema as JsonSchemaObject;
   const uiSchema = form.uiSchema as UiSchemaDocument;
@@ -169,6 +171,9 @@ export function DualSchemaForm({
                 <label htmlFor={`field-${name}`}>
                   {fieldLabel}
                   {isRequired && <span className="required-mark">*</span>}
+                  {prefilledFields.includes(name) && (
+                    <span className="prefill-badge">Pre-filled</span>
+                  )}
                 </label>
                 <div className="field-extension-badges">
                   {writeRoles.length > 0 && (

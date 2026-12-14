@@ -58,6 +58,22 @@ function rewriteStepReferences(
   return expression.replace(pattern, `steps.${newId}`);
 }
 
+function rewriteExpressionMap(
+  expressions: Record<string, string> | undefined,
+  oldId: string,
+  newId: string,
+): Record<string, string> | undefined {
+  if (expressions === undefined) {
+    return undefined;
+  }
+  return Object.fromEntries(
+    Object.entries(expressions).map(([key, expression]) => [
+      key,
+      rewriteStepReferences(expression, oldId, newId),
+    ]),
+  );
+}
+
 /**
  * Renames a node everywhere it is referenced: execution.nodes,
  * entryNodeId, edge endpoints, canvas.nodes and downstream
@@ -87,18 +103,12 @@ export function renameNode(
   const renamedNodes: typeof definition.execution.nodes = {};
   for (const [id, node] of Object.entries(definition.execution.nodes)) {
     const targetId = id === oldId ? newId : id;
-    const inputMap =
-      node.inputMap === undefined
-        ? undefined
-        : Object.fromEntries(
-            Object.entries(node.inputMap).map(([key, expression]) => [
-              key,
-              rewriteStepReferences(expression, oldId, newId),
-            ]),
-          );
+    const inputMap = rewriteExpressionMap(node.inputMap, oldId, newId);
+    const outputMap = rewriteExpressionMap(node.outputMap, oldId, newId);
     renamedNodes[targetId] = {
       ...node,
       ...(inputMap !== undefined ? { inputMap } : {}),
+      ...(outputMap !== undefined ? { outputMap } : {}),
     };
   }
 
@@ -246,6 +256,7 @@ export function collectUpstreamOutputChips(
     }
 
     let properties: Record<string, unknown> = {};
+    let transformFields: string[] | undefined;
     if (node.type === "activity") {
       properties = schemaProperties(
         findActivity(activities, node.activityKey)?.outputSchema,
@@ -254,9 +265,11 @@ export function collectUpstreamOutputChips(
       properties = schemaProperties(
         findForm(forms, node.formKey, node.formVersion)?.jsonSchema,
       );
+    } else if (node.type === "transform") {
+      transformFields = Object.keys(node.outputMap ?? {});
     }
 
-    const fields = Object.keys(properties);
+    const fields = transformFields ?? Object.keys(properties);
     if (fields.length === 0) {
       chips.push(`steps.${id}.output`);
       continue;

@@ -26,14 +26,17 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  FileInput,
   LayoutGrid,
   Play,
   Redo2,
   RotateCcw,
   Save,
   Search,
+  Sparkles,
   Undo2,
   XCircle,
+  Zap,
 } from "lucide-react";
 import {
   computeTopologicalLayout,
@@ -77,6 +80,7 @@ import { classNames } from "../lib/format";
 const nodeTypes = {
   humanForm: WorkflowNodeCard,
   activity: WorkflowNodeCard,
+  transform: WorkflowNodeCard,
   default: WorkflowNodeCard,
 };
 
@@ -532,7 +536,9 @@ export function WorkflowDesigner({
       const base =
         item.kind === "human.form"
           ? toSnakeCase(item.formKey ?? "human_form")
-          : toSnakeCase(item.activityKey ?? "activity");
+          : item.kind === "transform"
+            ? (item.suggestedId ?? toSnakeCase(item.label))
+            : toSnakeCase(item.activityKey ?? "activity");
       const id = uniqueNodeId(base, current.execution.nodes);
 
       let node: WorkflowNode;
@@ -543,6 +549,11 @@ export function WorkflowDesigner({
           formKey,
           formVersion: item.formVersion ?? 1,
           assigneeRoles: defaultRolesForForm(formKey),
+        };
+      } else if (item.kind === "transform") {
+        node = {
+          type: "transform",
+          outputMap: structuredClone(item.outputMap ?? { result: "" }),
         };
       } else {
         node = {
@@ -969,11 +980,18 @@ export function WorkflowDesigner({
             <MiniMap
               pannable
               zoomable
-              nodeColor={(node: WorkflowFlowNode) =>
-                node.data.execution.type === "human.form"
-                  ? "#38bdf8"
-                  : "#10b981"
-              }
+              nodeColor={(node: WorkflowFlowNode) => {
+                switch (node.data.execution.type) {
+                  case "human.form":
+                    return "#38bdf8";
+                  case "transform":
+                    return "#a855f7";
+                  case "activity":
+                    return "#10b981";
+                  default:
+                    return "#64748b";
+                }
+              }}
               maskColor="rgba(4, 8, 18, 0.72)"
             />
           </ReactFlow>
@@ -1098,28 +1116,53 @@ export function WorkflowDesigner({
             {contextMenuItems.length === 0 ? (
               <p className="palette-empty">No matching nodes.</p>
             ) : (
-              contextMenuItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="context-menu-item"
-                  onClick={() => {
-                    spawnItem(item, {
-                      x: contextMenu.flowX,
-                      y: contextMenu.flowY,
-                    });
-                    setContextMenu(null);
-                  }}
-                >
-                  <span>
-                    <strong>{item.label}</strong>
-                    <code>{item.subtitle}</code>
-                  </span>
-                  <span className="context-menu-category">
-                    {item.kind === "human.form" ? "Form" : item.category}
-                  </span>
-                </button>
-              ))
+              contextMenuItems.map((item) => {
+                const ItemIcon =
+                  item.kind === "human.form"
+                    ? FileInput
+                    : item.kind === "transform"
+                      ? Sparkles
+                      : Zap;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="context-menu-item"
+                    onClick={() => {
+                      spawnItem(item, {
+                        x: contextMenu.flowX,
+                        y: contextMenu.flowY,
+                      });
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span>
+                      <span
+                        className={classNames(
+                          "context-menu-title",
+                          item.kind === "transform" && "transform",
+                        )}
+                      >
+                        <ItemIcon size={12} />
+                        <strong>{item.label}</strong>
+                      </span>
+                      <code>{item.subtitle}</code>
+                    </span>
+                    <span
+                      className={classNames(
+                        "context-menu-category",
+                        item.kind === "transform" && "transform",
+                      )}
+                    >
+                      {item.kind === "human.form"
+                        ? "Form"
+                        : item.kind === "transform"
+                          ? "Transform"
+                          : item.category}
+                    </span>
+                  </button>
+                );
+              })
             )}
           </div>
         </div>

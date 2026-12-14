@@ -189,6 +189,35 @@ export function validateDag(
       continue;
     }
 
+    if (node.type === "transform") {
+      const outputMap = node.outputMap;
+      if (outputMap === undefined || Object.keys(outputMap).length === 0) {
+        add(
+          "error",
+          `Transform node '${nodeId}' requires at least one outputMap expression.`,
+          { nodeId },
+        );
+      } else {
+        for (const [field, expression] of Object.entries(outputMap)) {
+          if (field.trim() === "") {
+            add(
+              "error",
+              `Transform node '${nodeId}' outputMap contains an empty field name.`,
+              { nodeId },
+            );
+          }
+          if (typeof expression !== "string" || expression.trim() === "") {
+            add(
+              "error",
+              `Transform node '${nodeId}' outputMap.${field} requires an expression.`,
+              { nodeId },
+            );
+          }
+        }
+      }
+      continue;
+    }
+
     add(
       "error",
       `Node '${nodeId}' has unsupported type '${String(node.type)}'.`,
@@ -196,7 +225,34 @@ export function validateDag(
     );
   }
 
-  // Unknown step references in inputMap/when expressions -------------------
+  // Input map structure (human.form and activity) ---------------------------
+  for (const [nodeId, node] of Object.entries(nodes)) {
+    if (node.type !== "human.form" && node.type !== "activity") {
+      continue;
+    }
+
+    for (const [field, expression] of Object.entries(node.inputMap ?? {})) {
+      if (field.trim() === "") {
+        add(
+          "error",
+          `Node '${nodeId}' inputMap contains an empty field name.`,
+          { nodeId },
+        );
+      }
+      if (
+        node.type === "human.form" &&
+        (typeof expression !== "string" || expression.trim() === "")
+      ) {
+        add(
+          "error",
+          `Human form node '${nodeId}' inputMap.${field} requires an expression.`,
+          { nodeId },
+        );
+      }
+    }
+  }
+
+  // Unknown step references in inputMap/outputMap/when expressions ------------
   for (const [nodeId, node] of Object.entries(nodes)) {
     for (const [field, expression] of Object.entries(node.inputMap ?? {})) {
       if (typeof expression !== "string") {
@@ -207,6 +263,21 @@ export function validateDag(
           add(
             "warning",
             `Node '${nodeId}' inputMap.${field} references unknown step '${referenced}'.`,
+            { nodeId },
+          );
+        }
+      }
+    }
+
+    for (const [field, expression] of Object.entries(node.outputMap ?? {})) {
+      if (typeof expression !== "string") {
+        continue;
+      }
+      for (const referenced of collectStepReferences(expression)) {
+        if (!(referenced in nodes)) {
+          add(
+            "warning",
+            `Node '${nodeId}' outputMap.${field} references unknown step '${referenced}'.`,
             { nodeId },
           );
         }

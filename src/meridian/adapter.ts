@@ -125,6 +125,8 @@ function reactFlowNodeType(node: WorkflowNode): string {
       return "humanForm";
     case "activity":
       return "activity";
+    case "transform":
+      return "transform";
     default:
       return "default";
   }

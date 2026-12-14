@@ -76,6 +76,13 @@ const INVALID_PRESET = {
   taxId: 12345,
 };
 
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  return value as Record<string, unknown>;
+}
+
 export function RunnerPanel({
   session,
   definition,
@@ -107,6 +114,10 @@ export function RunnerPanel({
     run?.currentNodeId !== null && run?.currentNodeId !== undefined
       ? definition?.execution.nodes[run.currentNodeId]
       : undefined;
+  const activeStep =
+    run?.currentNodeId !== null && run?.currentNodeId !== undefined
+      ? run.steps.find((step) => step.nodeId === run.currentNodeId)
+      : undefined;
   const activeFormKey =
     currentNode?.type === "human.form" ? currentNode.formKey : undefined;
   const activeFormVersion =
@@ -123,14 +134,36 @@ export function RunnerPanel({
     run.status === "Suspended" &&
     currentNode?.type === "human.form" &&
     activeForm !== undefined;
+  const prefillCandidate = canSubmit
+    ? asPlainRecord(activeStep?.input)
+    : null;
+  const prefillValues =
+    prefillCandidate !== null && Object.keys(prefillCandidate).length > 0
+      ? prefillCandidate
+      : null;
+  const prefillKeys =
+    prefillValues !== null ? Object.keys(prefillValues) : [];
 
   useEffect(() => {
+    if (prefillValues !== null) {
+      if (form?.formKey === "risk-signoff") {
+        setValues({
+          decision: "approve",
+          comments: "",
+          ...prefillValues,
+        });
+      } else {
+        setValues({ ...prefillValues });
+      }
+      return;
+    }
+
     if (form?.formKey === "risk-signoff") {
       setValues({ decision: "approve", comments: "" });
-    } else if (form?.formKey === "vendor-profile") {
+    } else {
       setValues({});
     }
-  }, [form?.formKey]);
+  }, [run?.runId, activeStep?.stepId, form?.formKey]);
 
   useEffect(() => {
     setSubmitError(null);
@@ -383,14 +416,32 @@ export function RunnerPanel({
           )}
 
           {form !== undefined ? (
-            <DualSchemaForm
-              form={form}
-              actor={session}
-              values={values}
-              onChange={setValues}
-              errors={problemErrors}
-              disabled={!canSubmit || submitting}
-            />
+            <>
+              {prefillValues !== null && prefillKeys.length > 0 && (
+                <div className="alert alert-info prefill-banner">
+                  <Sparkles size={17} />
+                  <div>
+                    <strong>
+                      Pre-filled from upstream (<code>inputMap</code>)
+                    </strong>
+                    <p>
+                      Fields <code>{prefillKeys.join(", ")}</code> were
+                      populated from the suspended step input. You can edit
+                      values before submitting.
+                    </p>
+                  </div>
+                </div>
+              )}
+              <DualSchemaForm
+                form={form}
+                actor={session}
+                values={values}
+                onChange={setValues}
+                errors={problemErrors}
+                disabled={!canSubmit || submitting}
+                prefilledFields={prefillKeys}
+              />
+            </>
           ) : (
             <div className="empty-state compact">
               Form definition is loading…
@@ -592,6 +643,14 @@ export function RunnerPanel({
                         <code key={role}>{role}</code>
                       ))}
                     </div>
+                  )}
+                  {step.input !== null && (
+                    <details className="step-output">
+                      <summary>input</summary>
+                      <pre className="json-code">
+                        <code>{JSON.stringify(step.input, null, 2)}</code>
+                      </pre>
+                    </details>
                   )}
                   {step.output !== null && (
                     <details className="step-output">

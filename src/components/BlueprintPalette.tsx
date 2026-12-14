@@ -4,6 +4,7 @@ import {
   ChevronRight,
   FileInput,
   Search,
+  Sparkles,
   Zap,
 } from "lucide-react";
 import type { ActivityDescriptor } from "../meridian";
@@ -14,13 +15,15 @@ export const PALETTE_DRAG_MIME = "application/meridian-blueprint-node";
 
 export interface BlueprintPaletteItem {
   id: string;
-  kind: "human.form" | "activity";
+  kind: "human.form" | "activity" | "transform";
   label: string;
   subtitle: string;
   category: string;
   formKey?: string;
   formVersion?: number;
   activityKey?: string;
+  outputMap?: Record<string, string>;
+  suggestedId?: string;
 }
 
 const CUSTOM_HUMAN_FORM_TEMPLATE: BlueprintPaletteItem = {
@@ -32,6 +35,35 @@ const CUSTOM_HUMAN_FORM_TEMPLATE: BlueprintPaletteItem = {
   formKey: "custom-form",
   formVersion: 1,
 };
+
+const TRANSFORM_PALETTE_TEMPLATES: BlueprintPaletteItem[] = [
+  {
+    id: "transform-blank",
+    kind: "transform",
+    label: "Pure Transform",
+    subtitle: "Jint field shaper · immutable output",
+    category: "Logic / Transform",
+    suggestedId: "transform_fields",
+    outputMap: {
+      summary: "steps.intake_form.output.companyName",
+    },
+  },
+  {
+    id: "transform-normalize-vendor",
+    kind: "transform",
+    label: "Normalize Vendor Fields",
+    subtitle: "uppercase + trimmed vendor tag",
+    category: "Logic / Transform",
+    suggestedId: "normalize_vendor",
+    outputMap: {
+      normalizedCompany:
+        "steps.intake_form.output.companyName.trim().toUpperCase()",
+      countryUpper: "steps.intake_form.output.countryCode.trim().toUpperCase()",
+      auditTag:
+        "steps.intake_form.output.countryCode.trim().toUpperCase() + '-' + steps.intake_form.output.companyName.trim().length",
+    },
+  },
+];
 
 function humanizeFormKeyOrKey(formKey: string): string {
   const words = formKey
@@ -93,12 +125,21 @@ export function buildActivityPaletteItems(
   }));
 }
 
+export function buildTransformPaletteItems(): BlueprintPaletteItem[] {
+  return TRANSFORM_PALETTE_TEMPLATES.map((item) => ({
+    ...item,
+    outputMap:
+      item.outputMap === undefined ? undefined : { ...item.outputMap },
+  }));
+}
+
 export function buildPaletteItems(
   activities: ActivityDescriptor[],
   forms: FormVersionPayload[],
 ): BlueprintPaletteItem[] {
   return [
     ...buildHumanFormPaletteItems(forms),
+    ...buildTransformPaletteItems(),
     ...buildActivityPaletteItems(activities),
   ];
 }
@@ -116,6 +157,7 @@ export function BlueprintPalette({
 }: BlueprintPaletteProps) {
   const [search, setSearch] = useState("");
   const [humanOpen, setHumanOpen] = useState(true);
+  const [transformOpen, setTransformOpen] = useState(true);
   const [activitiesOpen, setActivitiesOpen] = useState(true);
 
   const query = search.trim().toLowerCase();
@@ -143,6 +185,18 @@ export function BlueprintPalette({
     );
   }, [activities, query]);
 
+  const transformItems = useMemo(() => {
+    const items = buildTransformPaletteItems();
+    if (query.length === 0) {
+      return items;
+    }
+    return items.filter((item) =>
+      `${item.label} ${item.subtitle} ${item.category}`
+        .toLowerCase()
+        .includes(query),
+    );
+  }, [query]);
+
   const handleDragStart = (
     event: DragEvent<HTMLButtonElement>,
     item: BlueprintPaletteItem,
@@ -153,7 +207,12 @@ export function BlueprintPalette({
   };
 
   const renderItem = (item: BlueprintPaletteItem) => {
-    const Icon = item.kind === "human.form" ? FileInput : Zap;
+    const Icon =
+      item.kind === "human.form"
+        ? FileInput
+        : item.kind === "transform"
+          ? Sparkles
+          : Zap;
     return (
       <button
         key={item.id}
@@ -163,7 +222,9 @@ export function BlueprintPalette({
           "palette-item",
           item.kind === "human.form"
             ? "palette-item-human"
-            : "palette-item-activity",
+            : item.kind === "transform"
+              ? "palette-item-transform"
+              : "palette-item-activity",
         )}
         onDragStart={(event) => handleDragStart(event, item)}
         onClick={() => onSpawn(item)}
@@ -216,6 +277,31 @@ export function BlueprintPalette({
               <p className="palette-empty">No matching forms.</p>
             ) : (
               humanItems.map(renderItem)
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="palette-section">
+        <button
+          type="button"
+          className="palette-section-header"
+          onClick={() => setTransformOpen((open) => !open)}
+        >
+          {transformOpen ? (
+            <ChevronDown size={13} />
+          ) : (
+            <ChevronRight size={13} />
+          )}
+          <span>Logic / Transform</span>
+          <code>transform · {transformItems.length}</code>
+        </button>
+        {transformOpen && (
+          <div className="palette-section-body">
+            {transformItems.length === 0 ? (
+              <p className="palette-empty">No matching transforms.</p>
+            ) : (
+              transformItems.map(renderItem)
             )}
           </div>
         )}
