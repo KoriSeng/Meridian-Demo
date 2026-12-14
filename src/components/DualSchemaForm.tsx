@@ -52,6 +52,24 @@ function collectFields(
   return Object.keys(schema.properties ?? {});
 }
 
+function indexUiElements(
+  elements: UiSchemaElement[] | undefined,
+  indexed = new Map<string, UiSchemaElement>(),
+): Map<string, UiSchemaElement> {
+  for (const element of elements ?? []) {
+    if (typeof element.scope === "string") {
+      const name = pointerToken(element.scope);
+      if (name !== null && !indexed.has(name)) {
+        indexed.set(name, element);
+      }
+    }
+    if (element.elements !== undefined) {
+      indexUiElements(element.elements, indexed);
+    }
+  }
+  return indexed;
+}
+
 function roleList(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((role): role is string => typeof role === "string")
@@ -93,6 +111,7 @@ export function DualSchemaForm({
   const schema = form.jsonSchema as JsonSchemaObject;
   const uiSchema = form.uiSchema as UiSchemaDocument;
   const fields = collectFields(uiSchema.elements, schema);
+  const uiElements = indexUiElements(uiSchema.elements);
   const required = schema.required ?? [];
 
   const updateField = (name: string, value: unknown) => {
@@ -123,9 +142,19 @@ export function DualSchemaForm({
           const pointer = `/${name.replace(/~/g, "~0").replace(/\//g, "~1")}`;
           const fieldErrors = errors[pointer] ?? [];
           const value = values[name];
-          const isTextarea =
-            name.toLowerCase().includes("notes") ||
-            name.toLowerCase().includes("comments");
+          const uiElement = uiElements.get(name);
+          const label = uiElement?.label?.trim();
+          const fieldLabel =
+            label !== undefined && label.length > 0
+              ? label
+              : humanizeField(name);
+          const redactMode = fieldSchema["x-redact-mode"];
+          const enumOptions = fieldSchema.enum ?? [];
+          const isMultiline =
+            fieldSchema.type === "string" &&
+            (uiElement?.options?.multi === true ||
+              name.toLowerCase().includes("notes") ||
+              name.toLowerCase().includes("comments"));
 
           return (
             <div
@@ -138,7 +167,7 @@ export function DualSchemaForm({
             >
               <div className="field-label-row">
                 <label htmlFor={`field-${name}`}>
-                  {humanizeField(name)}
+                  {fieldLabel}
                   {isRequired && <span className="required-mark">*</span>}
                 </label>
                 <div className="field-extension-badges">
@@ -158,12 +187,15 @@ export function DualSchemaForm({
                     >
                       <Eye size={11} />
                       x-read-roles: {readRoles.join(", ")}
+                      {redactMode === "omit" && (
+                        <span className="redact-omit-tag">· omit</span>
+                      )}
                     </span>
                   )}
                 </div>
               </div>
 
-              {fieldSchema.enum !== undefined ? (
+              {enumOptions.length > 0 ? (
                 <select
                   id={`field-${name}`}
                   value={displayValue(value)}
@@ -173,13 +205,59 @@ export function DualSchemaForm({
                   }
                 >
                   <option value="">Select…</option>
-                  {fieldSchema.enum.map((option) => (
+                  {enumOptions.map((option) => (
                     <option key={option} value={option}>
                       {option}
                     </option>
                   ))}
                 </select>
-              ) : isTextarea ? (
+              ) : fieldSchema.type === "boolean" ? (
+                <label className="checkbox-field">
+                  <input
+                    id={`field-${name}`}
+                    type="checkbox"
+                    checked={Boolean(value)}
+                    disabled={disabled}
+                    onChange={(event) =>
+                      updateField(name, event.target.checked)
+                    }
+                  />
+                  <span>{Boolean(value) ? "true" : "false"}</span>
+                </label>
+              ) : fieldSchema.type === "number" ||
+                fieldSchema.type === "integer" ? (
+                <input
+                  id={`field-${name}`}
+                  type="number"
+                  step={fieldSchema.type === "integer" ? 1 : "any"}
+                  min={fieldSchema.minimum}
+                  max={fieldSchema.maximum}
+                  value={
+                    typeof value === "number"
+                      ? String(value)
+                      : displayValue(value)
+                  }
+                  disabled={disabled}
+                  autoComplete="off"
+                  placeholder={
+                    writable
+                      ? `Enter ${fieldLabel.toLowerCase()}`
+                      : "Write-restricted for your roles"
+                  }
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    if (raw === "") {
+                      updateField(name, undefined);
+                      return;
+                    }
+                    const parsed = Number(raw);
+                    updateField(
+                      name,
+                      Number.isFinite(parsed) ? parsed : raw,
+                    );
+                  }}
+                />
+              ) : isMultiline ? (
                 <textarea
                   id={`field-${name}`}
                   rows={3}
@@ -187,7 +265,7 @@ export function DualSchemaForm({
                   disabled={disabled}
                   placeholder={
                     writable
-                      ? `Enter ${humanizeField(name).toLowerCase()}`
+                      ? `Enter ${fieldLabel.toLowerCase()}`
                       : "Write-restricted for your roles"
                   }
                   onChange={(event) =>
@@ -203,7 +281,7 @@ export function DualSchemaForm({
                   autoComplete="off"
                   placeholder={
                     writable
-                      ? `Enter ${humanizeField(name).toLowerCase()}`
+                      ? `Enter ${fieldLabel.toLowerCase()}`
                       : "Write-restricted for your roles"
                   }
                   onChange={(event) =>

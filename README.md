@@ -22,6 +22,7 @@ from Meridian's `packages/designer-reactflow`.
 | Area | What it demonstrates |
 | :--- | :--- |
 | **Visual DAG Designer** | UE5 Blueprint-style three-pane editor: searchable node palette (Human Forms + Activities), drag/drop and right-click spawning, ▷ exec-pin wiring, typed data pins, Blueprint Details inspector, client-side DAG compiler with diagnostics tray, Undo/Redo, Auto-Layout, Save Draft and **Publish & Run**. The engine-owned `execution` graph stays separate from the designer-owned `canvas`. |
+| **Form Studio** | Visual three-pane Dual-Schema builder: tenant form library with versioning, drag-free field cards (string/number/integer/boolean/enum), constraints, `x-write-roles` / `x-read-roles` / `x-redact-mode`, a persona-aware live preview with sanitize/validate/redact dry runs, and save via `POST /api/v1/forms`. Saved forms flow straight into the Blueprint palette and node inspector. |
 | **Runner & Dual-Schema Form** | Starts a run on any published workflow version (`v1`, `v2`, …) with the selected version pinned on every run. Renders `vendor-profile`, `risk-signoff` or `compliance-review` from `jsonSchema` + `uiSchema`. Includes high-risk, low-risk and invalid presets plus a **Simulate Mass-Assignment Attack** toggle. |
 | **RBAC Redaction & RLS Inspector** | Reads the same submission as all three personas to show `taxId` redacted, revealed, and hidden by tenant isolation. |
 | **Audit & Trace Timeline** | Chronological append-only events (`RunCreated`, `FormSubmitted`, `SanitizedFieldsStripped`, `ActivitySucceeded`, `EdgeEvaluated`, `StepSuspended`, `RunCompleted`, …) with W3C `traceparent` badges and collapsible payloads. |
@@ -128,7 +129,37 @@ Dragging nodes or running Auto-Layout updates only `canvas.nodes` —
 The **Activity Catalog** tab shows the auto-generated input/output JSON Schemas
 for all four activities.
 
-### 2. Dual-Schema Form + Anti-Mass-Assignment
+### 2. Form Studio — Visual Dual-Schema Authoring
+
+Open **Form Studio** to design a form without hand-writing JSON. The three panes
+work together:
+
+- **Form Library (left).** Every saved form version for the active tenant,
+  with field and RBAC counts. **+ New Form** creates a unique `custom-form`
+  slug with a starter `summary` field; **New Version (+1)** duplicates the
+  active draft at the next version.
+- **Visual Field Builder (center).** Edit the form key, version, and ordered
+  field cards. Each card edits the property key, UI label, type
+  (`string`, `integer`, `number`, `boolean`, `enum`), required/multiline flags,
+  type-specific constraints (`minLength`, `maxLength`, `pattern`, `minimum`,
+  `maximum`, enum options), and field-level RBAC. `x-write-roles` and
+  `x-read-roles` use toggleable role pills plus custom roles. When read roles
+  are set, choose between the `[REDACTED]` sentinel and `omit` redaction.
+  Invalid keys, duplicates, and enums with fewer than two options block save.
+- **Live Preview (right).** Switch between the Submitter, Approver, and Tenant
+  B Admin personas to see `x-write-roles` restrictions immediately. **Validate,
+  Sanitize & Redact Dry Run** runs the same sanitize-before-validate pipeline as
+  the engine, shows stripped paths and RFC 9457 field errors, and renders both
+  **(1) What Gets Stored (sanitized)** and **(2) What This Persona Reads Back
+  (x-read-roles redacted)**. The **JSON Schema** and **UI Schema** tabs expose
+  the generated Draft 2020-12 contract.
+
+Click **Save Form (`POST /api/v1/forms`)** to persist a version. The saved form
+immediately appears in the **Visual DAG Designer** palette and the node
+inspector's form picker; use **Open in DAG Designer →** to drop it onto a
+`human.form` node and wire it into the workflow.
+
+### 3. Dual-Schema Form + Anti-Mass-Assignment
 
 Open **Runner & Forms**, choose a **Published version** (`v1`, `v2`, …) and click
 **Start Run**. The run records that exact `definitionVersion`, proving version
@@ -152,7 +183,7 @@ At `exec_approval`, submitting as `tenant-a:submitter` produces a `403
 Forbidden` ProblemDetails. Use the one-click **Switch to `tenant-a:approver`**
 button to satisfy `assigneeRoles: ["risk.officer"]` and submit the risk sign-off.
 
-### 3. RBAC Field Redaction + RLS Isolation
+### 4. RBAC Field Redaction + RLS Isolation
 
 After submitting an intake, open **RBAC & RLS** and run the comparison. The
 same `GET /api/v1/submissions/{id}` is evaluated as:
@@ -164,7 +195,7 @@ same `GET /api/v1/submissions/{id}` is evaluated as:
 The runner's tenant-scoped run list is also empty for Tenant B, and querying
 Tenant A's run id returns `404 Not Found` rather than leaking its existence.
 
-### 4. Audit + `traceparent` Trace
+### 5. Audit + `traceparent` Trace
 
 Open **Audit & Trace** to inspect the append-only event stream. Each event has
 an actor, roles, timestamp, W3C `traceparent` and a collapsible JSON payload.
@@ -190,6 +221,7 @@ src/
     TopStudioHeader.tsx
     WorkflowDesigner.tsx  # Three-pane Blueprint editor + compiler tray
     BlueprintPalette.tsx  # Searchable drag/click node palette
+    FormBuilder.tsx       # Visual Dual-Schema Form Studio + dry-run simulator
     WorkflowNodeCard.tsx  # UE5-style node, exec pins, typed data pins
     NodeDetailsPanel.tsx  # Details / JSON / Activity Catalog inspector
     RunnerPanel.tsx

@@ -198,15 +198,20 @@ export interface JsonSchemaObject extends JsonSchema {
   additionalProperties?: boolean;
   minLength?: number;
   maxLength?: number;
+  minimum?: number;
+  maximum?: number;
+  pattern?: string;
   enum?: string[];
   "x-read-roles"?: string[];
   "x-write-roles"?: string[];
+  "x-redact-mode"?: "sentinel" | "omit";
 }
 
 export interface UiSchemaElement {
   type?: string;
   scope?: string;
   label?: string;
+  options?: Record<string, unknown>;
   elements?: UiSchemaElement[];
   [key: string]: unknown;
 }
@@ -248,6 +253,10 @@ export interface MeridianClient {
     actor: AuthSession,
     key: string,
     version: number,
+  ): Promise<FormVersionPayload>;
+  saveForm(
+    actor: AuthSession,
+    form: DualSchemaFormDefinition,
   ): Promise<FormVersionPayload>;
   createRun(
     actor: AuthSession,

@@ -611,7 +611,7 @@ export function WorkflowDesigner({
       try {
         item = JSON.parse(raw) as BlueprintPaletteItem;
       } catch {
-        const match = buildPaletteItems(activities).find(
+        const match = buildPaletteItems(activities, forms).find(
           (candidate) => candidate.label === raw,
         );
         if (match === undefined) {
@@ -626,7 +626,7 @@ export function WorkflowDesigner({
       });
       spawnItem(item, position);
     },
-    [activities, spawnItem],
+    [activities, forms, spawnItem],
   );
 
   const handleDragOver = useCallback(
@@ -789,7 +789,7 @@ export function WorkflowDesigner({
 
   const contextMenuItems = useMemo(() => {
     const query = contextMenu?.query.trim().toLowerCase() ?? "";
-    const items = buildPaletteItems(activities);
+    const items = buildPaletteItems(activities, forms);
     if (query.length === 0) {
       return items;
     }
@@ -798,7 +798,7 @@ export function WorkflowDesigner({
         .toLowerCase()
         .includes(query),
     );
-  }, [activities, contextMenu?.query]);
+  }, [activities, forms, contextMenu?.query]);
 
   useEffect(() => {
     if (contextMenu === null) {
@@ -820,6 +820,7 @@ export function WorkflowDesigner({
     <div className="blueprint-layout">
       <BlueprintPalette
         activities={activities}
+        forms={forms}
         onSpawn={(item) => spawnItem(item)}
       />
 

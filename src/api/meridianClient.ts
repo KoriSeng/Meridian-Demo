@@ -1,4 +1,8 @@
-import type { ActivityDescriptor, WorkflowDefinitionDocument } from "../meridian/contracts";
+import type {
+  ActivityDescriptor,
+  DualSchemaFormDefinition,
+  WorkflowDefinitionDocument,
+} from "../meridian/contracts";
 import { createOfflineClient, OFFLINE_FORMS } from "./offlineEngine";
 import type {
   AuthSession,
@@ -106,6 +110,19 @@ interface KnownRun {
   summary: RunSummary;
 }
 
+function isFormVersionPayload(value: unknown): value is FormVersionPayload {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  if (!("formKey" in value) || !("version" in value)) {
+    return false;
+  }
+  return (
+    typeof value.formKey === "string" &&
+    typeof value.version === "number"
+  );
+}
+
 /**
  * Live HTTP implementation targeting Meridian.Host.AllInOne. In development
  * requests are relative and flow through the Vite proxy; setting
@@ -118,6 +135,7 @@ export class LiveMeridianClient implements MeridianClient {
     string,
     WorkflowVersionPayload
   >();
+  private readonly knownForms = new Map<string, FormVersionPayload>();
 
   async health(): Promise<HealthStatus> {
     return request<HealthStatus>("/health");
@@ -146,22 +164,47 @@ export class LiveMeridianClient implements MeridianClient {
   }
 
   async listForms(actor: AuthSession): Promise<FormVersionPayload[]> {
-    const forms: FormVersionPayload[] = [];
+    try {
+      const remote = await request<unknown>("/api/v1/forms", {
+        token: actor.accessToken,
+      });
+      if (Array.isArray(remote)) {
+        const forms = remote.filter(isFormVersionPayload);
+        for (const form of forms) {
+          this.rememberForm(form);
+        }
+        return this.sortForms(forms);
+      }
+    } catch {
+      // Older Meridian hosts do not expose GET /api/v1/forms yet. Fall through
+      // to the seeded forms plus anything saved during this session.
+    }
+
+    const forms = new Map<string, FormVersionPayload>();
     for (const seed of OFFLINE_FORMS) {
       try {
-        forms.push(await this.getForm(actor, seed.formKey, seed.version));
+        const form = await this.getForm(actor, seed.formKey, seed.version);
+        this.rememberForm(form);
+        forms.set(`${form.formKey}@${form.version}`, form);
       } catch {
-        forms.push({
+        const fallback: FormVersionPayload = {
           formKey: seed.formKey,
           version: seed.version,
           jsonSchema: structuredClone(seed.jsonSchema),
           uiSchema: structuredClone(seed.uiSchema),
           createdBy: "system:seeder",
           createdAt: new Date(0).toISOString(),
-        });
+        };
+        this.rememberForm(fallback);
+        forms.set(`${fallback.formKey}@${fallback.version}`, fallback);
       }
     }
-    return forms;
+
+    for (const form of this.knownForms.values()) {
+      forms.set(`${form.formKey}@${form.version}`, form);
+    }
+
+    return this.sortForms(Array.from(forms.values()));
   }
 
   async listWorkflowVersions(
@@ -269,10 +312,30 @@ export class LiveMeridianClient implements MeridianClient {
     key: string,
     version: number,
   ): Promise<FormVersionPayload> {
-    return request<FormVersionPayload>(
+    const form = await request<FormVersionPayload>(
       `/api/v1/forms/${encodeURIComponent(key)}/versions/${version}`,
       { token: actor.accessToken },
     );
+    this.rememberForm(form);
+    return form;
+  }
+
+  async saveForm(
+    actor: AuthSession,
+    form: DualSchemaFormDefinition,
+  ): Promise<FormVersionPayload> {
+    const saved = await request<FormVersionPayload>("/api/v1/forms", {
+      method: "POST",
+      token: actor.accessToken,
+      body: {
+        formKey: form.formKey,
+        version: form.version,
+        jsonSchema: form.jsonSchema,
+        uiSchema: form.uiSchema,
+      },
+    });
+    this.rememberForm(saved);
+    return saved;
   }
 
   async createRun(
@@ -372,6 +435,21 @@ export class LiveMeridianClient implements MeridianClient {
     this.knownWorkflows.set(
       `${workflow.definitionKey}@${workflow.version}`,
       structuredClone(workflow),
+    );
+  }
+
+  private rememberForm(form: FormVersionPayload): void {
+    this.knownForms.set(
+      `${form.formKey}@${form.version}`,
+      structuredClone(form),
+    );
+  }
+
+  private sortForms(forms: FormVersionPayload[]): FormVersionPayload[] {
+    return [...forms].sort(
+      (left, right) =>
+        left.formKey.localeCompare(right.formKey) ||
+        left.version - right.version,
     );
   }
 

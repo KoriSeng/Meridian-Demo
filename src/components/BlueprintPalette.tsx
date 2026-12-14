@@ -7,6 +7,7 @@ import {
   Zap,
 } from "lucide-react";
 import type { ActivityDescriptor } from "../meridian";
+import type { FormVersionPayload, JsonSchemaObject } from "../api/types";
 import { classNames } from "../lib/format";
 
 export const PALETTE_DRAG_MIME = "application/meridian-blueprint-node";
@@ -22,47 +23,61 @@ export interface BlueprintPaletteItem {
   activityKey?: string;
 }
 
-const HUMAN_FORM_TEMPLATES: Array<
-  Omit<BlueprintPaletteItem, "kind" | "category"> & {
-    category?: string;
-  }
-> = [
-  {
-    id: "human-vendor-profile",
-    label: "Vendor Profile",
-    subtitle: "vendor-profile@v1",
-    formKey: "vendor-profile",
-    formVersion: 1,
-  },
-  {
-    id: "human-risk-signoff",
-    label: "Risk Sign-Off",
-    subtitle: "risk-signoff@v1",
-    formKey: "risk-signoff",
-    formVersion: 1,
-  },
-  {
-    id: "human-compliance-review",
-    label: "Compliance Review",
-    subtitle: "compliance-review@v1",
-    formKey: "compliance-review",
-    formVersion: 1,
-  },
-  {
-    id: "human-custom",
-    label: "Custom Human Form",
-    subtitle: "custom-form@v1 · edit in Details",
-    formKey: "custom-form",
-    formVersion: 1,
-  },
-];
+const CUSTOM_HUMAN_FORM_TEMPLATE: BlueprintPaletteItem = {
+  id: "human-custom",
+  kind: "human.form",
+  label: "Custom Human Form",
+  subtitle: "custom-form@v1 · edit in Details",
+  category: "Human Forms",
+  formKey: "custom-form",
+  formVersion: 1,
+};
 
-export function buildHumanFormPaletteItems(): BlueprintPaletteItem[] {
-  return HUMAN_FORM_TEMPLATES.map((template) => ({
-    ...template,
-    kind: "human.form",
-    category: "Human Forms",
-  }));
+function humanizeFormKeyOrKey(formKey: string): string {
+  const words = formKey
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[-_\s]+/)
+    .filter((word) => word.length > 0);
+  if (words.length === 0) {
+    return formKey;
+  }
+  return words
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+function formFieldCount(form: FormVersionPayload): number {
+  const schema = form.jsonSchema as JsonSchemaObject;
+  return Object.keys(schema.properties ?? {}).length;
+}
+
+export function buildHumanFormPaletteItems(
+  forms: FormVersionPayload[],
+): BlueprintPaletteItem[] {
+  const seen = new Set<string>();
+  const items: BlueprintPaletteItem[] = [];
+
+  for (const form of forms) {
+    const key = `${form.formKey}@${form.version}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    items.push({
+      id: `human-${key}`,
+      kind: "human.form",
+      label: humanizeFormKeyOrKey(form.formKey),
+      subtitle: `${form.formKey}@v${form.version} · ${formFieldCount(
+        form,
+      )} fields`,
+      category: "Human Forms",
+      formKey: form.formKey,
+      formVersion: form.version,
+    });
+  }
+
+  items.push({ ...CUSTOM_HUMAN_FORM_TEMPLATE });
+  return items;
 }
 
 export function buildActivityPaletteItems(
@@ -80,20 +95,23 @@ export function buildActivityPaletteItems(
 
 export function buildPaletteItems(
   activities: ActivityDescriptor[],
+  forms: FormVersionPayload[],
 ): BlueprintPaletteItem[] {
   return [
-    ...buildHumanFormPaletteItems(),
+    ...buildHumanFormPaletteItems(forms),
     ...buildActivityPaletteItems(activities),
   ];
 }
 
 interface BlueprintPaletteProps {
   activities: ActivityDescriptor[];
+  forms: FormVersionPayload[];
   onSpawn: (item: BlueprintPaletteItem) => void;
 }
 
 export function BlueprintPalette({
   activities,
+  forms,
   onSpawn,
 }: BlueprintPaletteProps) {
   const [search, setSearch] = useState("");
@@ -102,7 +120,7 @@ export function BlueprintPalette({
 
   const query = search.trim().toLowerCase();
   const humanItems = useMemo(() => {
-    const items = buildHumanFormPaletteItems();
+    const items = buildHumanFormPaletteItems(forms);
     if (query.length === 0) {
       return items;
     }
@@ -111,7 +129,7 @@ export function BlueprintPalette({
         .toLowerCase()
         .includes(query),
     );
-  }, [query]);
+  }, [forms, query]);
 
   const activityItems = useMemo(() => {
     const items = buildActivityPaletteItems(activities);

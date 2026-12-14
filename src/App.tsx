@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Braces,
+  FileCode2,
   Network,
   Play,
   ShieldCheck,
@@ -8,6 +9,7 @@ import {
 } from "lucide-react";
 import type {
   ActivityDescriptor,
+  DualSchemaFormDefinition,
   WorkflowDefinitionDocument,
 } from "./meridian";
 import { createMeridianClient } from "./api/meridianClient";
@@ -23,6 +25,7 @@ import type {
 } from "./api/types";
 import { MeridianApiError, PERSONAS, findPersona } from "./api/types";
 import { AuditTimeline } from "./components/AuditTimeline";
+import { FormBuilder } from "./components/FormBuilder";
 import { RbacInspector } from "./components/RbacInspector";
 import { RunnerPanel } from "./components/RunnerPanel";
 import { StatusBadge } from "./components/StatusBadge";
@@ -33,7 +36,7 @@ import {
 import { WorkflowDesigner } from "./components/WorkflowDesigner";
 import { classNames, shortId } from "./lib/format";
 
-type TabId = "designer" | "runner" | "rbac" | "audit";
+type TabId = "designer" | "forms" | "runner" | "rbac" | "audit";
 type ToastKind = "success" | "error" | "info";
 
 interface Toast {
@@ -49,6 +52,7 @@ const TABS: Array<{
   icon: typeof Network;
 }> = [
   { id: "designer", label: "Visual DAG Designer", icon: Network },
+  { id: "forms", label: "Form Studio", icon: FileCode2 },
   { id: "runner", label: "Runner & Forms", icon: Play },
   { id: "rbac", label: "RBAC & RLS", icon: ShieldCheck },
   { id: "audit", label: "Audit & Trace", icon: Braces },
@@ -573,6 +577,43 @@ export function App() {
     [client, pushToast, refreshVersions, session],
   );
 
+  const handleSaveForm = useCallback(
+    async (
+      form: DualSchemaFormDefinition,
+    ): Promise<FormVersionPayload | null> => {
+      if (session === null) {
+        return null;
+      }
+
+      try {
+        const saved = await client.saveForm(session, form);
+        setForms((current) => {
+          const next = { ...current };
+          next[`${saved.formKey}@${saved.version}`] = saved;
+          const latest = next[saved.formKey];
+          if (latest === undefined || saved.version >= latest.version) {
+            next[saved.formKey] = saved;
+          }
+          return next;
+        });
+        pushToast(
+          "success",
+          "Form saved",
+          `${saved.formKey}@v${saved.version} is now available in the Visual DAG Designer palette and node inspector.`,
+        );
+        return saved;
+      } catch (error) {
+        pushToast(
+          "error",
+          "Form save failed",
+          toApiError(error).message,
+        );
+        return null;
+      }
+    },
+    [client, pushToast, session],
+  );
+
   const handlePublishAndRun = useCallback(
     async (
       draft: WorkflowDefinitionDocument,
@@ -762,6 +803,15 @@ export function App() {
                   </div>
                 </div>
               ))}
+
+            {activeTab === "forms" && (
+              <FormBuilder
+                forms={formCatalog}
+                actor={session}
+                onSaveForm={handleSaveForm}
+                onNavigateDesigner={() => setActiveTab("designer")}
+              />
+            )}
 
             {activeTab === "runner" && (
               <RunnerPanel

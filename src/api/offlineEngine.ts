@@ -574,17 +574,64 @@ function validateValue(
           `The value must be at most ${schema.maxLength} characters long.`,
         );
       }
+
+      if (schema.pattern !== undefined) {
+        let pattern: RegExp | null = null;
+        try {
+          pattern = new RegExp(schema.pattern);
+        } catch {
+          pattern = null;
+        }
+
+        if (pattern !== null && !pattern.test(value)) {
+          addError(
+            errors,
+            pointer,
+            `The value does not match pattern '${schema.pattern}'.`,
+          );
+        }
+      }
       return;
     }
     case "integer": {
       if (typeof value !== "number" || !Number.isInteger(value)) {
         addError(errors, pointer, "The value must be an integer.");
+        return;
+      }
+      if (schema.minimum !== undefined && value < schema.minimum) {
+        addError(
+          errors,
+          pointer,
+          `The value must be >= ${schema.minimum}.`,
+        );
+      }
+      if (schema.maximum !== undefined && value > schema.maximum) {
+        addError(
+          errors,
+          pointer,
+          `The value must be <= ${schema.maximum}.`,
+        );
       }
       return;
     }
     case "number": {
       if (typeof value !== "number" || Number.isNaN(value)) {
         addError(errors, pointer, "The value must be a number.");
+        return;
+      }
+      if (schema.minimum !== undefined && value < schema.minimum) {
+        addError(
+          errors,
+          pointer,
+          `The value must be >= ${schema.minimum}.`,
+        );
+      }
+      if (schema.maximum !== undefined && value > schema.maximum) {
+        addError(
+          errors,
+          pointer,
+          `The value must be <= ${schema.maximum}.`,
+        );
       }
       return;
     }
@@ -645,6 +692,13 @@ function redactValue(
       }
 
       if (!isRoleAllowed(childSchema, "x-read-roles", actorRoles)) {
+        const redactMode = childSchema["x-redact-mode"];
+        if (
+          typeof redactMode === "string" &&
+          redactMode.toLowerCase() === "omit"
+        ) {
+          continue;
+        }
         redacted[key] = "[REDACTED]";
         continue;
       }
@@ -660,6 +714,66 @@ function redactValue(
   }
 
   return value;
+}
+
+export interface FormSanitizationResult {
+  data: unknown;
+  strippedPaths: string[];
+}
+
+export interface FormPreviewResult {
+  sanitized: unknown;
+  readBack: unknown;
+  strippedPaths: string[];
+  problem: ProblemDetails | null;
+}
+
+/**
+ * Pure sanitize-before-validate helper shared with Form Studio's live dry run.
+ * Unknown keys and fields the actor cannot write are stripped exactly as they
+ * are by `OfflineMeridianClient.submitTask`.
+ */
+export function sanitizeFormPayload(
+  form: DualSchemaFormDefinition,
+  payload: unknown,
+  actorRoles: readonly string[],
+): FormSanitizationResult {
+  return sanitizePayload(
+    payload,
+    form.jsonSchema as JsonSchemaObject,
+    actorRoles,
+  );
+}
+
+/** Pure read-redaction helper matching `GET /api/v1/submissions/{id}`. */
+export function redactFormPayload(
+  form: DualSchemaFormDefinition,
+  payload: unknown,
+  actorRoles: readonly string[],
+): unknown {
+  return redactValue(
+    payload,
+    form.jsonSchema as JsonSchemaObject,
+    actorRoles,
+  );
+}
+
+/**
+ * One-shot Form Studio dry run: sanitize as the persona would write, validate
+ * the sanitized payload, then redact the stored shape for the same persona.
+ */
+export function previewSanitizeAndRedact(
+  form: DualSchemaFormDefinition,
+  payload: unknown,
+  actorRoles: readonly string[],
+): FormPreviewResult {
+  const sanitized = sanitizeFormPayload(form, payload, actorRoles);
+  return {
+    sanitized: sanitized.data,
+    readBack: redactFormPayload(form, sanitized.data, actorRoles),
+    strippedPaths: sanitized.strippedPaths,
+    problem: validatePayload(sanitized.data, form.jsonSchema),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -976,6 +1090,15 @@ function notFound(detail: string): MeridianApiError {
   });
 }
 
+function badRequest(detail: string): MeridianApiError {
+  return new MeridianApiError(400, detail, {
+    type: "https://meridian.dev/problems/bad-request",
+    title: "Bad request",
+    status: 400,
+    detail,
+  });
+}
+
 function conflict(detail: string): MeridianApiError {
   return new MeridianApiError(409, detail, {
     type: "https://meridian.dev/problems/conflict",
@@ -1205,6 +1328,40 @@ export class OfflineMeridianClient implements MeridianClient {
     }
 
     return clone(form);
+  }
+
+  async saveForm(
+    actor: AuthSession,
+    form: DualSchemaFormDefinition,
+  ): Promise<FormVersionPayload> {
+    const formKey =
+      typeof form.formKey === "string" ? form.formKey.trim() : "";
+    if (formKey.length === 0) {
+      throw badRequest("Form key must be a non-whitespace value.");
+    }
+
+    if (!Number.isInteger(form.version) || form.version < 1) {
+      throw badRequest("Form version must be an integer greater than zero.");
+    }
+
+    if (!isRecord(form.jsonSchema)) {
+      throw badRequest("Form jsonSchema must be a JSON object.");
+    }
+
+    const payload: FormVersionPayload = {
+      formKey,
+      version: form.version,
+      jsonSchema: clone(form.jsonSchema),
+      uiSchema: clone(form.uiSchema),
+      createdBy: actor.subject,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.store
+      .bucket(actor.tenantId)
+      .forms.set(`${formKey}@${form.version}`, clone(payload));
+
+    return clone(payload);
   }
 
   async createRun(
